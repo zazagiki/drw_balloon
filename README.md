@@ -12,6 +12,8 @@ Lightweight standalone desktop tool for annotating engineering and technical dra
 * **Export Options:** Exports flattened PNG, LZW-compressed TIFF, JPEG, PDF, or copies the annotated drawing directly to the clipboard (`Ctrl+Shift+C`).
 * **Portable & Customizable:** Stores configuration locally in `settings.ini`, includes System / Light / Dark Grey themes, and supports JSON-based UI translations (`locales/` — English, Czech, German).
 
+<img width="1453" height="1053" alt="obrazek" src="https://github.com/user-attachments/assets/24df3492-5299-4839-9129-e40359364fa0" />
+
 ## Installation & Usage
 
 ### Option 1: Windows Standalone (`.exe`)
