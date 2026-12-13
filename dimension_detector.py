@@ -320,10 +320,7 @@ def normalize_cad_ocr_text(raw: str) -> str:
     t = re.sub(r"(^|×\s*)[OoQΦ⌀](?=\d)", r"\1Ø ", t)
     t = re.sub(r"(^|×\s*)0(?=[1-9]\d*(?:\s|$))", r"\1Ø ", t)
 
-    # 3. Nula v asymetrické toleranci přeškrtnutá šrafováním nebo obrysovou čárou:
-    #    - '+0,1/0/' -> '+0,1/0' (přidané lomítko od šikmé čáry za nulou)
-    #    - '+0,1/Ø', '+0,1/O', '+0,1/)', '+0,1/|', '+0,1/l', '+0,1/c', '+0,1/?' -> '+0,1/0'
-    #    - '+0,1/' na konci (kdy šikmá čára pohltila koncovou 0) -> '+0,1/0'
+    # 3. Nula v asymetrické toleranci přeškrtnutá šrafováním nebo obrysovou čárou
     t = re.sub(r"([+-]?\s*\d+(?:[.,]\d+)?\s*/\s*0)[/\\|Il)]+(?=\s|$)", r"\1", t)
     t = re.sub(r"([+-]?\s*\d+(?:[.,]\d+)?\s*/\s*)[ØOoQDU(%)|Il/\\cCeG?]+(?=\s|$)", r"\g<1>0", t)
     t = re.sub(r"([+-]?\s*\d+(?:[.,]\d+)?\s*/)\s*$", r"\g<1>0", t)
@@ -441,7 +438,6 @@ def _merge_spans(spans: list[_RawSpan], gray_img: np.ndarray | None = None) -> l
                         best_gap = abs(gap_x)
                         best_j = j
             else:
-                # Svislý text čtený zdola nahoru: 'Ø' leží těsně pod '72' (pref.y0 >= num.y1)
                 gap_y = pref.y0 - num.y1
                 dx = abs(num.cx - pref.cx)
                 if -0.35 * num.w <= gap_y <= 1.35 * max(pref.w, num.w) and dx <= 0.65 * max(pref.w, num.w):
@@ -897,6 +893,10 @@ def _rect_overlap_metrics(
     return inter / union, inter / min_a, a1, a2
 
 
+def _norm_nominal_key(text: str) -> str:
+    return re.sub(r"\s+", "", text).replace(",", ".").upper()
+
+
 def _deduplicate_dimensions(items: list[DetectedDimension]) -> list[DetectedDimension]:
     """
     Odstraní duplicitní detekce téže kóty vzniklé z více průchodů OCR (0° vs. 90°)
@@ -922,8 +922,8 @@ def _deduplicate_dimensions(items: list[DetectedDimension]) -> list[DetectedDime
             )
 
             if same_value and (iou > 0.30 or contain > 0.65):
-                score_a = a.confidence - 1e-7 * area_a
-                score_b = b.confidence - 1e-7 * area_b
+                score_a = (1 if a.source == "vector" else 0, a.confidence - 1e-7 * area_a)
+                score_b = (1 if b.source == "vector" else 0, b.confidence - 1e-7 * area_b)
                 if score_a >= score_b:
                     keep[j] = False
                 else:
@@ -940,6 +940,87 @@ def _deduplicate_dimensions(items: list[DetectedDimension]) -> list[DetectedDime
 
     filtered = [d for d, k in zip(items, keep) if k]
     return [dataclasses.replace(d, uid=f"det_{idx}") for idx, d in enumerate(filtered)]
+
+
+def _merge_vector_and_ocr_dimensions(
+    vector_dims: list[DetectedDimension],
+    ocr_dims: list[DetectedDimension],
+) -> tuple[list[DetectedDimension], int]:
+    """
+    Sloučí vektorové detekce z PDF s rastrovými OCR detekcemi s přísnou prioritou vektoru:
+    - Jakýkoliv OCR box překrývající existující vektorový box je potlačen (žádné dvojité detekce).
+    - Výjimka (obohacení bez duplicity): pokud OCR box těsně pokrývá holý vektorový nominál
+      (bez tolerance) a přidává toleranci nebo GD&T rámeček bez kolize s jiným vektorovým boxem,
+      jediný záznam se povýší na zdroj 'hybrid'.
+    Vrací (sloučený_seznam, počet_přidaných_nebo_obohacených_OCR).
+    """
+    if not ocr_dims:
+        return list(vector_dims), 0
+    if not vector_dims:
+        return list(ocr_dims), len(ocr_dims)
+
+    merged: list[DetectedDimension] = list(vector_dims)
+    ocr_contributed = 0
+    center_pad = 4.0
+
+    for o in ocr_dims:
+        ox, oy, ow, oh = o.rect
+        ocx = ox + 0.5 * ow
+        ocy = oy + 0.5 * oh
+        o_key = _norm_nominal_key(o.nominal)
+
+        colliding_indices: list[tuple[int, float]] = []
+        for idx, v in enumerate(merged):
+            vx, vy, vw, vh = v.rect
+            vcx = vx + 0.5 * vw
+            vcy = vy + 0.5 * vh
+
+            iou, contain, area_v, _ = _rect_overlap_metrics(v.rect, o.rect)
+
+            o_center_in_v = (vx - center_pad <= ocx <= vx + vw + center_pad) and (
+                vy - center_pad <= ocy <= vy + vh + center_pad
+            )
+            v_center_in_o = (ox - center_pad <= vcx <= ox + ow + center_pad) and (
+                oy - center_pad <= vcy <= oy + oh + center_pad
+            )
+
+            v_key = _norm_nominal_key(v.nominal)
+            max_span = max(vw, vh, ow, oh, 12.0)
+            near_same_val = bool(v_key and v_key == o_key) and (math.hypot(vcx - ocx, vcy - ocy) <= 0.85 * max_span)
+
+            if iou > 0.20 or contain > 0.45 or o_center_in_v or v_center_in_o or near_same_val:
+                ix0 = max(vx, ox)
+                iy0 = max(vy, oy)
+                ix1 = min(vx + vw, ox + ow)
+                iy1 = min(vy + vh, oy + oh)
+                inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+                v_covered = inter / max(area_v, 1e-6)
+                colliding_indices.append((idx, v_covered))
+
+        if not colliding_indices:
+            merged.append(o)
+            ocr_contributed += 1
+            continue
+
+        # Jednoznačné obohacení holého vektorového nominálu (např. tolerance převedená v CADu na křivky)
+        if len(colliding_indices) == 1:
+            v_idx, v_covered = colliding_indices[0]
+            v = merged[v_idx]
+            v_is_bare_vector = v.source == "vector" and v.kind == "dimension" and not v.tol_upper and not v.tol_lower
+            if v_is_bare_vector and v_covered > 0.65:
+                v_key = _norm_nominal_key(v.nominal)
+                can_enrich_tol = (
+                    o.kind == "dimension"
+                    and bool(o.tol_upper or o.tol_lower)
+                    and bool(v_key)
+                    and o_key == v_key
+                )
+                can_enrich_gdt = o.kind == "gdt" and bool(v_key) and (v_key in o_key)
+                if can_enrich_tol or can_enrich_gdt:
+                    merged[v_idx] = dataclasses.replace(o, source="hybrid", confidence=min(1.0, o.confidence))
+                    ocr_contributed += 1
+
+    return _deduplicate_dimensions(merged), ocr_contributed
 
 
 def _finalize_spans(spans: list[_RawSpan], gray_img: np.ndarray | None = None) -> list[DetectedDimension]:
@@ -1070,6 +1151,58 @@ def detect_from_pdf(
         doc.close()
 
 
+def detect_from_pdf_hybrid(
+    pdf_bytes: bytes,
+    page_index: int,
+    dpi: int,
+    cw_rotation: int = 0,
+    crop_norm: tuple[float, float, float, float] | None = None,
+    rgb_bytes: bytes | None = None,
+    img_w: int = 0,
+    img_h: int = 0,
+    bytes_per_line: int = 0,
+    filter_border: bool = True,
+    filter_titleblock: bool = True,
+) -> tuple[list[DetectedDimension], str]:
+    """
+    Hybridní detekce pro PDF: vždy extrahuje vektorovou vrstvu a zároveň spustí rastrové OCR
+    (je-li dostupné), poté sloučí nepřekrývající se OCR detekce s přísnou prioritou vektoru.
+    Vrací (detekce, popisek_režimu).
+    """
+    vector_dims = detect_from_pdf(
+        pdf_bytes,
+        page_index,
+        dpi,
+        cw_rotation=cw_rotation,
+        crop_norm=crop_norm,
+        rgb_bytes=rgb_bytes,
+        img_w=img_w,
+        img_h=img_h,
+        bytes_per_line=bytes_per_line,
+        filter_border=filter_border,
+        filter_titleblock=filter_titleblock,
+    )
+
+    if rgb_bytes is None or img_w <= 0 or img_h <= 0 or not is_raster_ocr_available():
+        return vector_dims, "vector PDF"
+
+    ocr_dims = detect_from_raster_rgb(
+        rgb_bytes,
+        img_w,
+        img_h,
+        bytes_per_line,
+        filter_border=filter_border,
+        filter_titleblock=filter_titleblock,
+    )
+
+    if not vector_dims:
+        mode = "PDF raster OCR" if ocr_dims else "hybrid PDF+OCR"
+        return ocr_dims, mode
+
+    fused, _ = _merge_vector_and_ocr_dimensions(vector_dims, ocr_dims)
+    return fused, "hybrid PDF+OCR"
+
+
 def _box_iou(a: _RawSpan, b: _RawSpan) -> float:
     ix0 = max(a.x0, b.x0)
     iy0 = max(a.y0, b.y0)
@@ -1176,3 +1309,728 @@ def detect_from_raster_rgb(
             raw_spans.append(sp)
 
     return _finalize_spans(raw_spans, gray_img=gray_img)
+
+
+def _ray_rect_intersection_t(
+    ox: float,
+    oy: float,
+    dx: float,
+    dy: float,
+    rx0: float,
+    ry0: float,
+    rx1: float,
+    ry1: float,
+) -> float | None:
+    """Nejmenší kladná vzdálenost t >= 0 průsečíku paprsku (ox, oy) + t*(dx, dy) s obdélníkem."""
+    t_min = 0.0
+    t_max = 1e18
+
+    if abs(dx) < 1e-9:
+        if ox < rx0 or ox > rx1:
+            return None
+    else:
+        tx1 = (rx0 - ox) / dx
+        tx2 = (rx1 - ox) / dx
+        if tx1 > tx2:
+            tx1, tx2 = tx2, tx1
+        t_min = max(t_min, tx1)
+        t_max = min(t_max, tx2)
+        if t_max < t_min:
+            return None
+
+    if abs(dy) < 1e-9:
+        if oy < ry0 or oy > ry1:
+            return None
+    else:
+        ty1 = (ry0 - oy) / dy
+        ty2 = (ry1 - oy) / dy
+        if ty1 > ty2:
+            ty1, ty2 = ty2, ty1
+        t_min = max(t_min, ty1)
+        t_max = min(t_max, ty2)
+        if t_max < t_min:
+            return None
+
+    return t_min if t_max >= 0.0 else None
+
+
+def _ray_exit_rect_t(
+    ox: float,
+    oy: float,
+    dx: float,
+    dy: float,
+    rx0: float,
+    ry0: float,
+    rx1: float,
+    ry1: float,
+) -> float:
+    """Vzdálenost t >= 0, při níž paprsek vycházející zevnitř obdélníku opustí jeho hranici."""
+    t_exit = 1e18
+    if abs(dx) > 1e-9:
+        tx = (rx1 - ox) / dx if dx > 0.0 else (rx0 - ox) / dx
+        if tx >= 0.0:
+            t_exit = min(t_exit, tx)
+    if abs(dy) > 1e-9:
+        ty = (ry1 - oy) / dy if dy > 0.0 else (ry0 - oy) / dy
+        if ty >= 0.0:
+            t_exit = min(t_exit, ty)
+    return 0.0 if t_exit >= 1e17 else t_exit
+
+
+def find_aware_detection(
+    tip_x: float,
+    tip_y: float,
+    angle_deg: int | None,
+    diameter: float,
+    detections: list[DetectedDimension],
+    max_range: float | None = None,
+) -> tuple[DetectedDimension | None, tuple[float, float] | None]:
+    """
+    Vyhledá nejvhodnější detekovanou kótu / GD&T pro Aware Ballooning.
+
+    Pro šipkovou značku (`angle_deg is not None`) testuje přesnou 90° výseč vymezenou
+    tečnami šipky (`angle_deg ± 45°`, tj. první kvadrant v ortonormální bázi tečen t1, t2)
+    do vzdálenosti `r_max = max(diameter * 3.2, 96.0)`.
+
+    Vrací `(matched_detection, avoid_pos)`:
+    - Značka se k boxu kóty zvenčí magneticky NEPŘICHYTÁVÁ (volně sleduje kurzor).
+    - Pokud by však značka měla překrýt text zaměřené kóty (hrot šipky nebo kruh značky
+      zasáhne box kóty + odstup 3 px), plynule ji odsuneme těsně mimo box, aby se kótě vyhnula.
+    """
+    if not detections:
+        return None, None
+
+    r_max = float(max_range) if max_range is not None else max(float(diameter) * 3.2, 96.0)
+    clearance = 3.0
+
+    if angle_deg is None:
+        radius = float(diameter) * 0.5
+        circle_max = max(float(diameter) * 1.6, 52.0)
+        best_det: DetectedDimension | None = None
+        best_score = 1e18
+        for det in detections:
+            rx0, ry0, rw, rh = det.rect
+            rx1 = rx0 + rw
+            ry1 = ry0 + rh
+            nx = max(rx0, min(tip_x, rx1))
+            ny = max(ry0, min(tip_y, ry1))
+            dist_box = math.hypot(nx - tip_x, ny - tip_y)
+            if dist_box > circle_max:
+                continue
+            cx = rx0 + rw * 0.5
+            cy = ry0 + rh * 0.5
+            dist_center = math.hypot(cx - tip_x, cy - tip_y)
+            score = dist_box + 0.15 * dist_center + (rw * rh) * 1e-6
+            if score < best_score:
+                best_score = score
+                best_det = det
+        if best_det is None:
+            return None, None
+        # Vyhnutí se překryvu kruhové značky s boxem kóty (bez přitahování zvenčí)
+        rx0, ry0, rw, rh = best_det.rect
+        rx1 = rx0 + rw
+        ry1 = ry0 + rh
+        nx = max(rx0, min(tip_x, rx1))
+        ny = max(ry0, min(tip_y, ry1))
+        dx = tip_x - nx
+        dy = tip_y - ny
+        dist_box = math.hypot(dx, dy)
+        min_dist = radius + clearance
+        if dist_box >= min_dist:
+            return best_det, None
+        if dist_box > 1e-6:
+            scale = min_dist / dist_box
+            return best_det, (nx + dx * scale, ny + dy * scale)
+        # Střed kruhu je uvnitř boxu -> odsuneme k nejbližší hraně boxu + poloměr + odstup
+        d_left = tip_x - rx0
+        d_right = rx1 - tip_x
+        d_top = tip_y - ry0
+        d_bottom = ry1 - tip_y
+        m = min(d_left, d_right, d_top, d_bottom)
+        if m == d_left:
+            return best_det, (rx0 - min_dist, tip_y)
+        if m == d_right:
+            return best_det, (rx1 + min_dist, tip_y)
+        if m == d_top:
+            return best_det, (tip_x, ry0 - min_dist)
+        return best_det, (tip_x, ry1 + min_dist)
+
+    theta = math.radians(angle_deg % 360)
+    ux = math.cos(theta)
+    uy = math.sin(theta)
+
+    # Dvě vzájemně kolmé tečny svírající přesně 90° výseč (angle_deg - 45° a angle_deg + 45°).
+    # Bod p = tip + v leží uvnitř 90° kuželu právě tehdy, když dot(v, t1) >= 0 a dot(v, t2) >= 0.
+    t1x = math.cos(theta - math.pi * 0.25)
+    t1y = math.sin(theta - math.pi * 0.25)
+    t2x = math.cos(theta + math.pi * 0.25)
+    t2y = math.sin(theta + math.pi * 0.25)
+
+    align_weight = max(float(diameter) * 1.4, 48.0)
+
+    best_det = None
+    best_score = 1e18
+
+    for det in detections:
+        rx0, ry0, rw, rh = det.rect
+        rx1 = rx0 + rw
+        ry1 = ry0 + rh
+
+        nx = max(rx0, min(tip_x, rx1))
+        ny = max(ry0, min(tip_y, ry1))
+        dist_box = math.hypot(nx - tip_x, ny - tip_y)
+        if dist_box > r_max:
+            continue
+
+        cx = rx0 + rw * 0.5
+        cy = ry0 + rh * 0.5
+        inside = (rx0 - clearance) <= tip_x <= (rx1 + clearance) and (ry0 - clearance) <= tip_y <= (ry1 + clearance)
+
+        hit_in_cone = inside
+        cone_best_dist = 0.0 if inside else 1e18
+        cone_best_align = 0.0
+
+        if not inside:
+            sample_pts = [
+                (nx, ny),
+                (cx, cy),
+                (rx0, ry0),
+                (rx1, ry0),
+                (rx0, ry1),
+                (rx1, ry1),
+                (cx, ry0),
+                (cx, ry1),
+                (rx0, cy),
+                (rx1, cy),
+            ]
+            for px, py in sample_pts:
+                vx = px - tip_x
+                vy = py - tip_y
+                d = math.hypot(vx, vy)
+                if d > r_max:
+                    continue
+                if vx * t1x + vy * t1y >= -1e-6 and vx * t2x + vy * t2y >= -1e-6:
+                    hit_in_cone = True
+                    cos_a = (vx * ux + vy * uy) / max(d, 1e-9)
+                    align_err = 1.0 - max(0.0, min(1.0, cos_a))
+                    cand_d = d + align_err * align_weight * 0.25
+                    if cand_d < cone_best_dist:
+                        cone_best_dist = d
+                        cone_best_align = align_err
+
+            # Exaktní kontrola průsečíků hraničních tečen t1, t2 a osy u s obdélníkem
+            for ray_x, ray_y, ray_align in (
+                (ux, uy, 0.0),
+                (t1x, t1y, 1.0 - math.sqrt(0.5)),
+                (t2x, t2y, 1.0 - math.sqrt(0.5)),
+            ):
+                t_hit = _ray_rect_intersection_t(tip_x, tip_y, ray_x, ray_y, rx0, ry0, rx1, ry1)
+                if t_hit is not None and t_hit <= r_max:
+                    hit_in_cone = True
+                    if t_hit < cone_best_dist:
+                        cone_best_dist = t_hit
+                        cone_best_align = ray_align
+
+        if not hit_in_cone:
+            continue
+
+        if inside:
+            score = -10.0 + (rw * rh) * 1e-5
+        else:
+            score = cone_best_dist + cone_best_align * align_weight + (rw * rh) * 1e-6
+
+        if score < best_score:
+            best_score = score
+            best_det = det
+
+    if best_det is None:
+        return None, None
+
+    rx0, ry0, rw, rh = best_det.rect
+    ex0 = rx0 - clearance
+    ey0 = ry0 - clearance
+    ex1 = rx0 + rw + clearance
+    ey1 = ry0 + rh + clearance
+
+    # Vyhnutí se překryvu: pouze pokud hrot zasahuje do boxu kóty (+ 3 px odstup),
+    # plynule jej odsuneme proti směru šipky na vnější hranici (bez magnetického přitahování zvenčí).
+    if ex0 <= tip_x <= ex1 and ey0 <= tip_y <= ey1:
+        t_exit = _ray_exit_rect_t(tip_x, tip_y, -ux, -uy, ex0, ey0, ex1, ey1)
+        avoid_x = tip_x - ux * t_exit
+        avoid_y = tip_y - uy * t_exit
+        return best_det, (avoid_x, avoid_y)
+
+    # Mimo box kóty zůstává značka přesně na pozici kurzoru (žádné přichytávání)
+    return best_det, None
+
+
+# ---------------------------------------------------------------------------
+# Obousměrný kodek specifikace (Unicode symboly <-> krátké kódy <-> pole kót)
+# ---------------------------------------------------------------------------
+
+_GDT_CODE_TO_SYM: dict[str, str] = {
+    "STR": "⏤",
+    "FLAT": "⏥",
+    "CIRC": "○",
+    "CYL": "⌭",
+    "PROFL": "⌒",
+    "PROFS": "⌓",
+    "PAR": "∥",
+    "PERP": "⊥",
+    "ANG": "∠",
+    "POS": "⌖",
+    "CONC": "◎",
+    "SYM": "⌯",
+    "RUN": "↗",
+    "TRUN": "⌰",
+}
+
+_GDT_SYM_TO_CODE: dict[str, str] = {v: k for k, v in _GDT_CODE_TO_SYM.items()}
+
+_SPECIAL_SPEC_GLYPHS = frozenset(
+    "⏤⏥○⌭⌒⌓∥⊥∠⌖◎⌯↗⌰Ø±°×□⌴⌵↧ⓂⓁⓈ"
+)
+
+_NUM_RE = r"\d+(?:[.,]\d+)?"
+_TOL_NUM_RE = r"[+-]\s*\d+(?:[.,]\d+)?(?:\s*(?:°|DEG))?"
+_ISO_FIT_RE = r"(?:[A-HJ-NP-Z]{1,2}\d{1,2}|[a-hj-np-z]{1,2}\d{1,2})(?:/(?:[A-HJ-NP-Z]{1,2}\d{1,2}|[a-hj-np-z]{1,2}\d{1,2}))?"
+
+
+def spec_needs_symbol_font(spec: str, kind: str = "") -> bool:
+    """Vrací True, pokud specifikace obsahuje GD&T či technické Unicode symboly."""
+    if kind == "gdt":
+        return True
+    return any(ch in _SPECIAL_SPEC_GLYPHS for ch in (spec or ""))
+
+
+def extract_gdt_tolerance_value(spec_or_text: str) -> str:
+    """
+    Vytáhne číselnou hodnotu geometrické tolerance z prvního pole GD&T rámečku
+    (např. '⌖ Ø0.05 Ⓜ | A | B' -> '0.05', '⏥ 0.02' -> '0.02').
+    """
+    raw = (spec_or_text or "").strip()
+    if not raw:
+        return ""
+    head = raw.split("|", 1)[0]
+    m = re.search(_NUM_RE, head)
+    if not m:
+        return ""
+    return m.group(0).replace(",", ".")
+
+
+def update_gdt_spec_tolerance(spec: str, new_tol: str) -> str:
+    """
+    Aktualizuje číselnou hodnotu tolerance v existujícím GD&T řetězci při úpravě sloupce Tol+,
+    přičemž zachová GD&T symbol, Ø/SØ, modifikátory (Ⓜ/Ⓛ/Ⓢ) i základny (| A | B).
+    """
+    raw_spec = (spec or "").strip()
+    clean_tol = (new_tol or "").strip().lstrip("+").replace(",", ".")
+    if not raw_spec or not clean_tol or not re.fullmatch(_NUM_RE, clean_tol):
+        return raw_spec
+    parts = raw_spec.split("|", 1)
+    head = parts[0]
+    new_head, count = re.subn(_NUM_RE, clean_tol, head, count=1)
+    if count == 0:
+        return raw_spec
+    if len(parts) == 2:
+        return f"{new_head.rstrip()} | {parts[1].lstrip()}"
+    return new_head.strip()
+
+
+def compose_specification(
+    kind: str,
+    nominal: str,
+    tol_upper: str = "",
+    tol_lower: str = "",
+    existing_spec: str = "",
+) -> str:
+    """
+    Složí jednu úplnou specifikaci (s Unicode symboly) z dílčích polí
+    (kind, nominal, tol_upper, tol_lower).
+    """
+    nom = (nominal or "").strip()
+    tu = (tol_upper or "").strip()
+    tl = (tol_lower or "").strip()
+
+    if kind == "gdt":
+        if existing_spec and any(ch in _GDT_SYM_TO_CODE for ch in existing_spec):
+            return update_gdt_spec_tolerance(existing_spec, tu) if tu else existing_spec.strip()
+        if not nom and not tu and not tl:
+            return ""
+        if tu and tl:
+            return f"{nom} | {tu} | {tl}".strip(" |")
+        if tu:
+            if "|" in nom and nom.rstrip().endswith(tu):
+                return nom
+            return f"{nom} | {tu}" if nom else tu
+        return nom
+
+    if not nom and not tu and not tl:
+        return ""
+
+    if nom:
+        # Sjednotíme × v rozměrech jako 2x45° nebo M8x1.25
+        nom_fmt = re.sub(r"(\d)\s*[xX]\s*(\d)", r"\1×\2", nom)
+    else:
+        nom_fmt = ""
+
+    if tu and tl:
+        if tu.startswith("±"):
+            return f"{nom_fmt} {tu}".strip()
+        if tu.startswith("+") and tl.startswith("-") and tu[1:] and tu[1:] == tl[1:]:
+            return f"{nom_fmt} ±{tu[1:]}".strip()
+        return f"{nom_fmt} {tu} / {tl}".strip()
+    if tu:
+        if kind == "thread" and re.fullmatch(r"\d[A-Za-z]", tu):
+            return f"{nom_fmt} - {tu}".strip()
+        return f"{nom_fmt} {tu}".strip()
+    if tl:
+        return f"{nom_fmt} {tl}".strip()
+    return nom_fmt
+
+
+def spec_to_shortcodes(spec: str, kind: str = "", is_custom: bool = False) -> str:
+    """
+    Převede Unicode specifikaci na čisté textové krátké kódy pro ruční editaci a CSV export
+    (např. '⌖ Ø0.05 | A | B' -> 'POS DIA 0.05 | A | B', 'Ø25 +0.05 / -0.02' -> 'DIA 25 +0.05 / -0.02',
+    'Ra 1.6' -> 'RA 1.6', '2×45°' -> 'CH 2x45 DEG', 'M8×1.25' -> 'THD M8x1.25').
+    U vlastních nerozpoznaných textových specifikací (`is_custom=True`) vrací text beze změny.
+    """
+    raw = (spec or "").strip()
+    if not raw or is_custom:
+        return raw
+
+    out = raw
+
+    # GD&T symboly -> krátké kódy
+    for sym, code in _GDT_SYM_TO_CODE.items():
+        if sym in out:
+            out = out.replace(sym, f"{code} ")
+
+    # Speciální geometrické a otvorové symboly
+    out = out.replace("SØ", "SDIA ")
+    out = out.replace("Ø", "DIA ")
+    out = out.replace("□", "SQ ")
+    out = out.replace("⌴", "CBORE ")
+    out = out.replace("⌵", "CSINK ")
+    out = out.replace("↧", "DEPTH ")
+    out = out.replace("Ⓜ", " MMC")
+    out = out.replace("Ⓛ", " LMC")
+    out = out.replace("Ⓢ", " RFS")
+    out = out.replace("±", "PM ")
+    out = out.replace("°", " DEG")
+    out = out.replace("×", "x")
+
+    # Drsnost povrchu Ra/Rz/Rq -> RA/RZ/RQ
+    out = re.sub(r"\b(R[azq])\s*(?=\d)", lambda m: m.group(1).upper() + " ", out)
+
+    # Poloměr R<číslo> -> RAD <číslo> (mimo SR a Ra/Rz/Rq)
+    out = re.sub(r"(?<![A-Za-z])R(\d)", r"RAD \1", out)
+
+    # Zkosení C<číslo> nebo <číslo>x<úhel> DEG -> CH ...
+    if re.match(r"^C\s*\d", out):
+        out = re.sub(r"^C\s*(\d)", r"CH \1", out)
+    elif kind == "chamfer" and not out.upper().startswith("CH "):
+        out = f"CH {out}"
+
+    # Závity -> prefix THD
+    if kind == "thread" and not out.upper().startswith("THD "):
+        out = f"THD {out}"
+
+    out = re.sub(r"\s+", " ", out).strip()
+    out = re.sub(r"\s*\|\s*", " | ", out)
+    return out
+
+
+def _normalize_tol_token(tok: str) -> str:
+    t = re.sub(r"\s+", "", tok.strip())
+    t = re.sub(r"(?i)DEG$", "°", t)
+    t = t.replace(",", ".")
+    return t
+
+
+def _parse_tolerance_tail(tail: str) -> tuple[str, str] | None:
+    """
+    Rozparsuje toleranční konec (bilaterální, symetrický PM/±, jednostranný, ISO uložení).
+    Vrací (tol_upper, tol_lower) nebo None při nerozpoznaném textu.
+    """
+    s = tail.strip()
+    if not s:
+        return "", ""
+
+    # Symetrická tolerance: PM 0.1 / ±0.1 / ±0.5 DEG -> (+0.1, -0.1)
+    m_sym = re.fullmatch(
+        rf"(?:PM|±)\s*({_NUM_RE})(?:\s*(°|DEG))?",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m_sym:
+        val = m_sym.group(1).replace(",", ".")
+        deg = "°" if m_sym.group(2) else ""
+        return f"+{val}{deg}", f"-{val}{deg}"
+
+    # Bilaterální: +0.05 / -0.02  nebo  +0.05/-0.02  nebo  +0.05 -0.02  nebo  0 / -0.05
+    m_bi = re.fullmatch(
+        rf"([+-]?\s*{_NUM_RE}(?:\s*(?:°|DEG))?)\s*(?:/|\s+)\s*([+-]?\s*{_NUM_RE}(?:\s*(?:°|DEG))?)",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m_bi:
+        raw_a, raw_b = m_bi.group(1).strip(), m_bi.group(2).strip()
+        if any(c in raw_a + raw_b for c in "+-"):
+            t1 = _normalize_tol_token(raw_a)
+            t2 = _normalize_tol_token(raw_b)
+            return t1, t2
+
+    # Jednostranná se znaménkem: +0.05 nebo -0.05
+    m_one = re.fullmatch(rf"([+-])\s*({_NUM_RE})(?:\s*(°|DEG))?", s, flags=re.IGNORECASE)
+    if m_one:
+        sign = m_one.group(1)
+        val = m_one.group(2).replace(",", ".")
+        deg = "°" if m_one.group(3) else ""
+        tok = f"{sign}{val}{deg}"
+        return (tok, "") if sign == "+" else ("", tok)
+
+    # ISO tolerance uložení (např. H7, g6, JS7, H7/g6) nebo třída závitu (6H, 6g)
+    m_fit = re.fullmatch(rf"(?:-\s*)?({_ISO_FIT_RE}|\d[A-Za-z])", s)
+    if m_fit:
+        return m_fit.group(1), ""
+
+    return None
+
+
+def parse_spec_input(text: str) -> dict | None:
+    """
+    Parsuje ručně zadanou specifikaci (krátké kódy nebo Unicode symboly) na strukturovaná pole:
+      {"kind", "nominal", "tol_upper", "tol_lower", "spec"}
+
+    Pokud text neodpovídá rozpoznatelnému formátu kóty / GD&T / drsnosti / závitu / zkosení
+    (např. volná textová poznámka konstruktéra nebo překlep v kódu), vrací None.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return {
+            "kind": "manual",
+            "nominal": "",
+            "tol_upper": "",
+            "tol_lower": "",
+            "spec": "",
+        }
+
+    # 1. GD&T: krátký kód (POS, FLAT, PERP...) nebo Unicode symbol
+    first_tok = raw.split()[0]
+    gdt_sym: str | None = None
+    gdt_rest = ""
+    if first_tok.upper() in _GDT_CODE_TO_SYM:
+        gdt_sym = _GDT_CODE_TO_SYM[first_tok.upper()]
+        gdt_rest = raw[len(first_tok) :].strip()
+    elif raw[0] in _GDT_SYM_TO_CODE:
+        gdt_sym = raw[0]
+        gdt_rest = raw[1:].strip()
+
+    if gdt_sym is not None:
+        parts = [p.strip() for p in gdt_rest.split("|")]
+        if not parts or not parts[0]:
+            return None
+        val_part = parts[0]
+        datums = [d for d in parts[1:] if d]
+
+        # Validace hodnotové části GD&T: [SDIA|DIA|SR|R] <číslo> [MMC|LMC|RFS]
+        m_val = re.fullmatch(
+            rf"(?:(SDIA|SØ|DIA|Ø|SR|RAD|R)\s*)?({_NUM_RE})(?:\s*(MMC|LMC|RFS|Ⓜ|Ⓛ|Ⓢ))?",
+            val_part,
+            flags=re.IGNORECASE,
+        )
+        if not m_val:
+            return None
+
+        pref_raw = (m_val.group(1) or "").upper()
+        num_str = m_val.group(2).replace(",", ".")
+        mod_raw = (m_val.group(3) or "").upper()
+
+        pref_map = {"SDIA": "SØ", "SØ": "SØ", "DIA": "Ø", "Ø": "Ø", "SR": "SR", "RAD": "R", "R": "R"}
+        mod_map = {"MMC": " Ⓜ", "Ⓜ": " Ⓜ", "LMC": " Ⓛ", "Ⓛ": " Ⓛ", "RFS": " Ⓢ", "Ⓢ": " Ⓢ"}
+        pref_sym = pref_map.get(pref_raw, "")
+        mod_sym = mod_map.get(mod_raw, "")
+
+        # Validace základen (např. A, B, A-B, A MMC)
+        clean_datums: list[str] = []
+        for d in datums:
+            m_d = re.fullmatch(
+                r"([A-Z](?:\s*-\s*[A-Z])?)(?:\s*(MMC|LMC|RFS|Ⓜ|Ⓛ|Ⓢ))?",
+                d.strip(),
+                flags=re.IGNORECASE,
+            )
+            if not m_d:
+                return None
+            d_base = re.sub(r"\s+", "", m_d.group(1).upper())
+            d_mod = mod_map.get((m_d.group(2) or "").upper(), "")
+            clean_datums.append(f"{d_base}{d_mod}")
+
+        frame_head = f"{gdt_sym} {pref_sym}{num_str}{mod_sym}".strip()
+        datums_str = " | ".join(clean_datums)
+        spec = f"{frame_head} | {datums_str}" if datums_str else frame_head
+        return {
+            "kind": "gdt",
+            "nominal": "0",
+            "tol_upper": num_str,
+            "tol_lower": "",
+            "spec": spec,
+        }
+
+    # 2. Drsnost povrchu: RA 1.6, RZ 6.3, RQ 0.8 (+ volitelná tolerance)
+    m_surf = re.fullmatch(
+        rf"(R[azq])\s*({_NUM_RE})(?:\s+(.*))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_surf:
+        param = "R" + m_surf.group(1)[1].lower()
+        val = m_surf.group(2).replace(",", ".")
+        tail = (m_surf.group(3) or "").strip()
+        tol_parsed = _parse_tolerance_tail(tail)
+        if tol_parsed is None:
+            return None
+        tu, tl = tol_parsed
+        nominal = f"{param} {val}"
+        return {
+            "kind": "surface",
+            "nominal": nominal,
+            "tol_upper": tu,
+            "tol_lower": tl,
+            "spec": compose_specification("surface", nominal, tu, tl),
+        }
+
+    # 3. Zkosení: CH 2x45 DEG, CH 2, 2x45 DEG, 2×45°, C2 (+ volitelná tolerance)
+    m_ch_ang = re.fullmatch(
+        rf"(?:CH\s+)?({_NUM_RE})\s*[x×]\s*({_NUM_RE})\s*(?:°|DEG)(?:\s+(.*))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_ch_ang:
+        v1 = m_ch_ang.group(1).replace(",", ".")
+        v2 = m_ch_ang.group(2).replace(",", ".")
+        tail = (m_ch_ang.group(3) or "").strip()
+        tol_parsed = _parse_tolerance_tail(tail)
+        if tol_parsed is None:
+            return None
+        tu, tl = tol_parsed
+        nominal = f"{v1}×{v2}°"
+        return {
+            "kind": "chamfer",
+            "nominal": nominal,
+            "tol_upper": tu,
+            "tol_lower": tl,
+            "spec": compose_specification("chamfer", nominal, tu, tl),
+        }
+
+    m_ch_c = re.fullmatch(
+        rf"(?:CH\s+|C\s*)({_NUM_RE})(?:\s+(.*))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_ch_c:
+        v1 = m_ch_c.group(1).replace(",", ".")
+        tail = (m_ch_c.group(2) or "").strip()
+        tol_parsed = _parse_tolerance_tail(tail)
+        if tol_parsed is None:
+            return None
+        tu, tl = tol_parsed
+        nominal = f"C{v1}"
+        return {
+            "kind": "chamfer",
+            "nominal": nominal,
+            "tol_upper": tu,
+            "tol_lower": tl,
+            "spec": compose_specification("chamfer", nominal, tu, tl),
+        }
+
+    # 4. Závit: THD M8x1.25 - 6H, M8x1.25, 2x M6, Tr20x4, G1/2
+    m_thd = re.fullmatch(
+        rf"(?:THD\s+)?(?:(\d+)\s*[x×]\s*)?((?:M|Tr|G)\s*\d+(?:[.,/]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)?)(?:\s*(?:-\s*|\s+)(.*))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_thd:
+        cnt = f"{m_thd.group(1)}×" if m_thd.group(1) else ""
+        thd_body = re.sub(r"\s+", "", m_thd.group(2))
+        if thd_body[:2].lower() == "tr":
+            thd_body = "Tr" + thd_body[2:]
+        else:
+            thd_body = thd_body[0].upper() + thd_body[1:]
+        thd_body = re.sub(r"[xX]", "×", thd_body).replace(",", ".")
+        tail = (m_thd.group(3) or "").strip()
+        tol_parsed = _parse_tolerance_tail(tail)
+        if tol_parsed is None:
+            return None
+        tu, tl = tol_parsed
+        nominal = f"{cnt}{thd_body}"
+        return {
+            "kind": "thread",
+            "nominal": nominal,
+            "tol_upper": tu,
+            "tol_lower": tl,
+            "spec": compose_specification("thread", nominal, tu, tl),
+        }
+
+    # 5. Běžná kóta (průměr, poloměr, úhel, čtverec, hloubka, lineární rozměr, závorka ref.)
+    # Např.: DIA 25.00 +0.05 / -0.02, 2x DIA 10 DEPTH 15, RAD 5, 25 PM 0.1, 45 DEG PM 0.5 DEG, (12.5)
+    m_dim = re.fullmatch(
+        rf"(\()?\s*(?:(\d+)\s*[x×]\s*)?"
+        rf"(?:(SDIA|SØ|DIA|Ø|SR|RAD|R|SQ|□|CBORE|⌴|CSINK|⌵|DEPTH|↧)\s*)?"
+        rf"({_NUM_RE})(?:\s*(°|DEG))?"
+        rf"(?:\s+(DEPTH|↧)\s*({_NUM_RE}))?"
+        rf"(\))?"
+        rf"(?:\s*(.*))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_dim:
+        open_p = m_dim.group(1) or ""
+        close_p = m_dim.group(8) or ""
+        if bool(open_p) != bool(close_p):
+            return None
+        cnt = f"{m_dim.group(2)}×" if m_dim.group(2) else ""
+        pref_raw = (m_dim.group(3) or "").upper()
+        num_str = m_dim.group(4).replace(",", ".")
+        deg = "°" if m_dim.group(5) else ""
+        depth_kw = m_dim.group(6)
+        depth_val = m_dim.group(7).replace(",", ".") if m_dim.group(7) else ""
+        tail = (m_dim.group(9) or "").strip()
+
+        tol_parsed = _parse_tolerance_tail(tail)
+        if tol_parsed is None:
+            return None
+        tu, tl = tol_parsed
+
+        pref_map = {
+            "SDIA": "SØ",
+            "SØ": "SØ",
+            "DIA": "Ø",
+            "Ø": "Ø",
+            "SR": "SR",
+            "RAD": "R",
+            "R": "R",
+            "SQ": "□",
+            "□": "□",
+            "CBORE": "⌴",
+            "⌴": "⌴",
+            "CSINK": "⌵",
+            "⌵": "⌵",
+            "DEPTH": "↧",
+            "↧": "↧",
+        }
+        pref_sym = pref_map.get(pref_raw, "")
+        depth_part = f" ↧{depth_val}" if depth_kw and depth_val else ""
+        nominal = f"{open_p}{cnt}{pref_sym}{num_str}{deg}{depth_part}{close_p}"
+        return {
+            "kind": "dimension",
+            "nominal": nominal,
+            "tol_upper": tu,
+            "tol_lower": tl,
+            "spec": compose_specification("dimension", nominal, tu, tl),
+        }
+
+    return None
+
+

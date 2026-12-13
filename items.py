@@ -1,15 +1,20 @@
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+import numpy as np
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem
 
+from dimension_detector import (
+    DetectedDimension,
+    compose_specification,
+    extract_gdt_tolerance_value,
+)
 from geometry import build_marker_geometry, paint_marker
-from dimension_detector import DetectedDimension
 
 
 class MarkerItem(QGraphicsItem):
-    """Editovatelný vektorový objekt značky na plátně."""
+    """Editovatelný vektorový objekt značky na plátně včetně volitelně navázaných dat kóty."""
 
     def __init__(
         self,
@@ -20,6 +25,17 @@ class MarkerItem(QGraphicsItem):
         fill_color: str = "#FFFFFF",
         text_color: str = "#000000",
         layer_id: str = "",
+        dim_kind: str = "",
+        dim_nominal: str = "",
+        dim_tol_upper: str = "",
+        dim_tol_lower: str = "",
+        dim_spec: str = "",
+        dim_spec_custom: bool = False,
+        dim_zone: str = "",
+        dim_source: str = "manual",
+        dim_confidence: float = 0.0,
+        dim_raw_text: str = "",
+        dim_rect: tuple[float, float, float, float] | None = None,
     ):
         super().__init__()
         self.text = text
@@ -29,6 +45,23 @@ class MarkerItem(QGraphicsItem):
         self.fill_color = QColor(fill_color)
         self.text_color = QColor(text_color)
         self.layer_id = layer_id
+
+        # Metadata navázané detekované (nebo ručně upravené) kóty
+        self.dim_kind = str(dim_kind)
+        self.dim_nominal = str(dim_nominal)
+        self.dim_tol_upper = str(dim_tol_upper)
+        self.dim_tol_lower = str(dim_tol_lower)
+        self.dim_spec = str(dim_spec) if dim_spec else compose_specification(
+            self.dim_kind, self.dim_nominal, self.dim_tol_upper, self.dim_tol_lower
+        )
+        self.dim_spec_custom = bool(dim_spec_custom)
+        self.dim_zone = str(dim_zone)
+        self.dim_source = str(dim_source) if dim_source else "manual"
+        self.dim_confidence = float(dim_confidence)
+        self.dim_raw_text = str(dim_raw_text)
+        self.dim_rect: tuple[float, float, float, float] | None = (
+            tuple(float(v) for v in dim_rect) if dim_rect is not None else None
+        )
 
         self.setFlags(
             QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
@@ -52,6 +85,38 @@ class MarkerItem(QGraphicsItem):
     def pos_for_circle_center(self, target_center_scene: QPointF) -> QPointF:
         return target_center_scene - self._circle_center_local
 
+    def effective_spec(self) -> str:
+        if self.dim_spec:
+            return self.dim_spec
+        return compose_specification(
+            self.dim_kind, self.dim_nominal, self.dim_tol_upper, self.dim_tol_lower
+        )
+
+    def apply_detected_dimension(self, det: DetectedDimension):
+        self.dim_kind = det.kind
+        if det.kind == "gdt":
+            spec = compose_specification("gdt", det.nominal, det.tol_upper, det.tol_lower)
+            self.dim_spec = spec
+            self.dim_nominal = "0"
+            self.dim_tol_upper = extract_gdt_tolerance_value(spec)
+            self.dim_tol_lower = ""
+        else:
+            self.dim_nominal = det.nominal
+            tu = (det.tol_upper or "").strip()
+            tl = (det.tol_lower or "").strip()
+            if tu.startswith("±") and not tl and len(tu) > 1:
+                mag = tu[1:].strip()
+                tu, tl = f"+{mag}", f"-{mag}"
+            self.dim_tol_upper = tu
+            self.dim_tol_lower = tl
+            self.dim_spec = compose_specification(det.kind, det.nominal, tu, tl)
+        self.dim_spec_custom = False
+        self.dim_zone = det.zone
+        self.dim_source = det.source
+        self.dim_confidence = float(det.confidence)
+        self.dim_raw_text = det.raw_text
+        self.dim_rect = tuple(float(v) for v in det.rect)
+
     def get_state(self) -> dict:
         return {
             "x": float(self.pos().x()),
@@ -63,6 +128,17 @@ class MarkerItem(QGraphicsItem):
             "fill_color": self.fill_color.name(),
             "text_color": self.text_color.name(),
             "layer_id": self.layer_id,
+            "dim_kind": self.dim_kind,
+            "dim_nominal": self.dim_nominal,
+            "dim_tol_upper": self.dim_tol_upper,
+            "dim_tol_lower": self.dim_tol_lower,
+            "dim_spec": self.dim_spec,
+            "dim_spec_custom": bool(self.dim_spec_custom),
+            "dim_zone": self.dim_zone,
+            "dim_source": self.dim_source,
+            "dim_confidence": float(self.dim_confidence),
+            "dim_raw_text": self.dim_raw_text,
+            "dim_rect": list(self.dim_rect) if self.dim_rect is not None else None,
         }
 
     def apply_state(self, state: dict):
@@ -83,6 +159,47 @@ class MarkerItem(QGraphicsItem):
             self.text_color = QColor(state["text_color"])
         if "layer_id" in state:
             self.layer_id = str(state["layer_id"])
+        if "dim_kind" in state:
+            self.dim_kind = str(state["dim_kind"] or "")
+        if "dim_nominal" in state:
+            self.dim_nominal = str(state["dim_nominal"] or "")
+        if "dim_tol_upper" in state:
+            self.dim_tol_upper = str(state["dim_tol_upper"] or "")
+        if "dim_tol_lower" in state:
+            self.dim_tol_lower = str(state["dim_tol_lower"] or "")
+        if "dim_spec" in state:
+            self.dim_spec = str(state["dim_spec"] or "")
+        else:
+            self.dim_spec = compose_specification(
+                self.dim_kind, self.dim_nominal, self.dim_tol_upper, self.dim_tol_lower
+            )
+            if self.dim_kind == "gdt" and self.dim_spec:
+                self.dim_nominal = "0"
+                self.dim_tol_upper = extract_gdt_tolerance_value(self.dim_spec)
+                self.dim_tol_lower = ""
+        if "dim_spec_custom" in state:
+            self.dim_spec_custom = bool(state["dim_spec_custom"])
+        else:
+            self.dim_spec_custom = False
+        if "dim_zone" in state:
+            self.dim_zone = str(state["dim_zone"] or "")
+        if "dim_source" in state:
+            self.dim_source = str(state["dim_source"] or "manual")
+        if "dim_confidence" in state:
+            self.dim_confidence = float(state["dim_confidence"] or 0.0)
+        if "dim_raw_text" in state:
+            self.dim_raw_text = str(state["dim_raw_text"] or "")
+        if "dim_rect" in state:
+            raw_rect = state["dim_rect"]
+            if isinstance(raw_rect, (list, tuple)) and len(raw_rect) == 4:
+                self.dim_rect = (
+                    float(raw_rect[0]),
+                    float(raw_rect[1]),
+                    float(raw_rect[2]),
+                    float(raw_rect[3]),
+                )
+            else:
+                self.dim_rect = None
         self._rebuild_geometry()
         self.update()
 
@@ -158,6 +275,229 @@ class GhostPreviewItem(QGraphicsItem):
             self.text_color,
             opacity=0.6,
         )
+
+
+class AwareTargetOverlayItem(QGraphicsItem):
+    """
+    Interaktivní vrstva pro Aware Ballooning a obousměrné zvýraznění vybraných značek:
+    - Tónuje přímo tmavé tahy textu kóty / GD&T na podkladu (bílý papír zůstává čistý,
+      žádné ohraničující rámečky ani plovoucí štítky přes výkres).
+    - 90° kužel detekční oblasti je ve výchozím stavu skrytý a zobrazí se pouze pokud
+      uživatel zapne nastavení v menu Zobrazení.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.setZValue(950.0)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+        self._bg_pixmap: QPixmap = QPixmap()
+        self._tint_cache: dict[tuple[int, int, int, int, str], QPixmap] = {}
+        self._show_cone: bool = False
+
+        # Stav pro živé zaměřování při vkládání v režimu Place Aware Balloon
+        self._live_active: bool = False
+        self._tip_pos: QPointF = QPointF()
+        self._angle_deg: int | None = 45
+        self._cone_radius: float = 96.0
+        self._matched: DetectedDimension | None = None
+        self._snapped_pos: QPointF | None = None
+
+        # Navázané regiony pro aktuálně vybrané značky (obousměrná vazba plátno <-> levý panel)
+        self._selected_links: list[tuple[QPointF, tuple[float, float, float, float], str]] = []
+        self._bounds = QRectF()
+
+    def set_background_pixmap(self, pixmap: QPixmap):
+        self._bg_pixmap = pixmap
+        self._tint_cache.clear()
+        self.update()
+
+    def set_show_cone(self, show: bool):
+        show_b = bool(show)
+        if self._show_cone != show_b:
+            self.prepareGeometryChange()
+            self._show_cone = show_b
+            self._recompute_bounds()
+            self.update()
+
+    def set_live_state(
+        self,
+        active: bool,
+        tip_pos: QPointF | None = None,
+        angle_deg: int | None = None,
+        diameter: float = 36.0,
+        matched: DetectedDimension | None = None,
+        snapped_pos: tuple[float, float] | None = None,
+    ):
+        self.prepareGeometryChange()
+        self._live_active = active and tip_pos is not None
+        if tip_pos is not None:
+            self._tip_pos = QPointF(tip_pos)
+        self._angle_deg = angle_deg
+        self._cone_radius = max(float(diameter) * 3.2, 96.0)
+        self._matched = matched if self._live_active else None
+        self._snapped_pos = QPointF(snapped_pos[0], snapped_pos[1]) if (self._live_active and snapped_pos) else None
+        self._recompute_bounds()
+        self.update()
+
+    def clear_live_state(self):
+        if not self._live_active and self._matched is None:
+            return
+        self.prepareGeometryChange()
+        self._live_active = False
+        self._matched = None
+        self._snapped_pos = None
+        self._recompute_bounds()
+        self.update()
+
+    def set_selected_links(self, links: list[tuple[QPointF, tuple[float, float, float, float], str]]):
+        self.prepareGeometryChange()
+        self._selected_links = list(links)
+        self._recompute_bounds()
+        self.update()
+
+    def _recompute_bounds(self):
+        bounds = QRectF()
+        if self._live_active:
+            if self._show_cone:
+                r = self._cone_radius + 16.0
+                bounds = bounds.united(
+                    QRectF(self._tip_pos.x() - r, self._tip_pos.y() - r, 2.0 * r, 2.0 * r)
+                )
+            if self._matched is not None:
+                x, y, w, h = self._matched.rect
+                bounds = bounds.united(QRectF(x - 6.0, y - 6.0, w + 12.0, h + 12.0))
+        for _, rect, _ in self._selected_links:
+            x, y, w, h = rect
+            bounds = bounds.united(QRectF(x - 6.0, y - 6.0, w + 12.0, h + 12.0))
+        self._bounds = bounds
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def _get_tinted_text_patch(
+        self, rect_t: tuple[float, float, float, float], color_hex: str
+    ) -> tuple[QRectF, QPixmap] | None:
+        """
+        Vytvoří (a kešuje) obarvenou masku tmavých tahů textu z podkladového výkresu
+        v zadaném regionu. Světlý papír má alpha=0, takže se zbarví pouze samotné znaky a čáry.
+        """
+        if self._bg_pixmap.isNull():
+            return None
+
+        bw = self._bg_pixmap.width()
+        bh = self._bg_pixmap.height()
+        rx, ry, rw, rh = rect_t
+        pad = 2
+        ix0 = max(0, int(math.floor(rx)) - pad)
+        iy0 = max(0, int(math.floor(ry)) - pad)
+        ix1 = min(bw, int(math.ceil(rx + rw)) + pad)
+        iy1 = min(bh, int(math.ceil(ry + rh)) + pad)
+        pw = ix1 - ix0
+        ph = iy1 - iy0
+        if pw <= 0 or ph <= 0:
+            return None
+
+        key = (ix0, iy0, pw, ph, color_hex)
+        cached = self._tint_cache.get(key)
+        if cached is not None:
+            return QRectF(float(ix0), float(iy0), float(pw), float(ph)), cached
+
+        crop_img = self._bg_pixmap.copy(QRect(ix0, iy0, pw, ph)).toImage().convertToFormat(
+            QImage.Format.Format_RGBA8888
+        )
+        bpl = crop_img.bytesPerLine()
+        raw = bytes(crop_img.constBits())
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape((ph, bpl))[:, : pw * 4].reshape((ph, pw, 4))
+
+        # Jas pixelu -> tmavý inkoust dostane plnou barvu, světlý papír zůstane plně průhledný
+        lum = (
+            0.299 * arr[:, :, 0].astype(np.float32)
+            + 0.587 * arr[:, :, 1].astype(np.float32)
+            + 0.114 * arr[:, :, 2].astype(np.float32)
+        )
+        ink = np.clip((235.0 - lum) / 145.0, 0.0, 1.0)
+        alpha = (ink * 255.0).astype(np.uint8)
+
+        c = QColor(color_hex)
+        out = np.empty((ph, pw, 4), dtype=np.uint8)
+        out[:, :, 0] = c.red()
+        out[:, :, 1] = c.green()
+        out[:, :, 2] = c.blue()
+        out[:, :, 3] = alpha
+
+        out_bytes = out.tobytes()
+        tinted_img = QImage(out_bytes, pw, ph, pw * 4, QImage.Format.Format_RGBA8888).copy()
+        pm = QPixmap.fromImage(tinted_img)
+
+        if len(self._tint_cache) > 256:
+            self._tint_cache.clear()
+        self._tint_cache[key] = pm
+        return QRectF(float(ix0), float(iy0), float(pw), float(ph)), pm
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget=None):
+        if not self._live_active and not self._selected_links:
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        # 1. Obousměrné barevné zvýraznění textu kót pro vybrané značky (modrý odstín)
+        for _, rect_t, _ in self._selected_links:
+            patch = self._get_tinted_text_patch(rect_t, "#0078D7")
+            if patch is not None:
+                target_rect, pm = patch
+                painter.drawPixmap(target_rect.topLeft(), pm)
+
+        # 2. Volitelný 90° kužel detekce (ve výchozím stavu skrytý, zapíná se v menu Zobrazení)
+        if self._live_active and self._show_cone:
+            anchor_pt = self._snapped_pos if self._snapped_pos is not None else self._tip_pos
+            if self._angle_deg is not None:
+                r = self._cone_radius
+                theta_rad = math.radians(self._angle_deg % 360)
+                start_rad = theta_rad - math.pi * 0.25
+                qt_start_deg = -(self._angle_deg - 45.0)
+
+                cone = QPainterPath()
+                cone.moveTo(anchor_pt)
+                cone.lineTo(
+                    anchor_pt.x() + r * math.cos(start_rad),
+                    anchor_pt.y() + r * math.sin(start_rad),
+                )
+                cone.arcTo(
+                    QRectF(anchor_pt.x() - r, anchor_pt.y() - r, 2.0 * r, 2.0 * r),
+                    qt_start_deg,
+                    -90.0,
+                )
+                cone.closeSubpath()
+
+                cone_color = QColor("#16A34A") if self._matched is not None else QColor("#64748B")
+                cone_fill = (
+                    QColor(22, 163, 74, 22) if self._matched is not None else QColor(100, 116, 139, 16)
+                )
+                cone_pen = QPen(cone_color, 1.1, Qt.PenStyle.DashLine)
+                cone_pen.setCosmetic(True)
+                painter.setPen(cone_pen)
+                painter.setBrush(QBrush(cone_fill))
+                painter.drawPath(cone)
+            else:
+                r = max(self._cone_radius * 0.5, 52.0)
+                cone_color = QColor("#16A34A") if self._matched is not None else QColor("#64748B")
+                cone_pen = QPen(cone_color, 1.1, Qt.PenStyle.DashLine)
+                cone_pen.setCosmetic(True)
+                painter.setPen(cone_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(anchor_pt, r, r)
+
+        # 3. Živé tónování textu zaměřené kóty při Place Aware Balloon (smaragdově zelený odstín)
+        if self._live_active and self._matched is not None:
+            patch = self._get_tinted_text_patch(self._matched.rect, "#16A34A")
+            if patch is not None:
+                target_rect, pm = patch
+                painter.drawPixmap(target_rect.topLeft(), pm)
+
+        painter.restore()
 
 
 class CropOverlayItem(QGraphicsItem):

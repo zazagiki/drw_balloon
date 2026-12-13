@@ -21,12 +21,14 @@ class AddMarkerCommand(QUndoCommand):
         self.window.ensure_layer_visible(self.item.layer_id)
         self.item.setVisible(True)
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
 
     def undo(self):
         self.item.setSelected(False)
         if self.item.scene() is not None:
             self.window.scene.removeItem(self.item)
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
 
 
 class DeleteMarkersCommand(QUndoCommand):
@@ -41,6 +43,7 @@ class DeleteMarkersCommand(QUndoCommand):
             if item.scene() is not None:
                 self.window.scene.removeItem(item)
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
 
     def undo(self):
         for item in self.items:
@@ -48,11 +51,13 @@ class DeleteMarkersCommand(QUndoCommand):
                 self.window.scene.addItem(item)
             item.setVisible(self.window.is_layer_visible(item.layer_id))
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
 
 
 class MoveMarkersCommand(QUndoCommand):
     def __init__(self, window: "MainWindow", moves: list[tuple[MarkerItem, QPointF, QPointF]], merge_id: int = -1):
         super().__init__(window.tr("cmd.move_markers"))
+        self.window = window
         self.moves = moves
         self._merge_id = merge_id
 
@@ -72,10 +77,14 @@ class MoveMarkersCommand(QUndoCommand):
     def redo(self):
         for item, _, new_pos in self.moves:
             item.setPos(new_pos)
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
 
     def undo(self):
         for item, old_pos, _ in self.moves:
             item.setPos(old_pos)
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
 
 
 class EditMarkersCommand(QUndoCommand):
@@ -104,6 +113,8 @@ class EditMarkersCommand(QUndoCommand):
             item.setVisible(self.window.is_layer_visible(item.layer_id))
         self.window.sync_ui_from_selection()
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
 
     def undo(self):
         for item, old_state, _ in self.changes:
@@ -111,6 +122,8 @@ class EditMarkersCommand(QUndoCommand):
             item.setVisible(self.window.is_layer_visible(item.layer_id))
         self.window.sync_ui_from_selection()
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
 
 
 class TransformBackgroundCommand(QUndoCommand):
@@ -142,6 +155,8 @@ class TransformBackgroundCommand(QUndoCommand):
             item.apply_state(new_s)
         self.window.sync_ui_from_selection()
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
 
     def undo(self):
         self.window.apply_background_state(self.old_bg_state)
@@ -153,3 +168,110 @@ class TransformBackgroundCommand(QUndoCommand):
             item.apply_state(old_s)
         self.window.sync_ui_from_selection()
         self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
+
+
+class AddLayerCommand(QUndoCommand):
+    """Vratné přidání nové vrstvy značek."""
+
+    def __init__(self, window: "MainWindow", layer_dict: dict, prev_active_layer_id: str):
+        super().__init__(window.tr("cmd.add_layer", name=layer_dict["name"]))
+        self.window = window
+        self.layer_dict = dict(layer_dict)
+        self.prev_active_layer_id = prev_active_layer_id
+
+    def redo(self):
+        if not any(l["id"] == self.layer_dict["id"] for l in self.window.layers):
+            self.window.layers.append(self.layer_dict)
+        self.window.active_layer_id = self.layer_dict["id"]
+        self.window._expanded_layer_ids.add(self.layer_dict["id"])
+        self.window._apply_layer_visibility()
+        self.window.refresh_layer_tree()
+
+    def undo(self):
+        self.window.layers = [l for l in self.window.layers if l["id"] != self.layer_dict["id"]]
+        self.window._expanded_layer_ids.discard(self.layer_dict["id"])
+        if any(l["id"] == self.prev_active_layer_id for l in self.window.layers):
+            self.window.active_layer_id = self.prev_active_layer_id
+        elif self.window.layers:
+            self.window.active_layer_id = self.window.layers[-1]["id"]
+        self.window._apply_layer_visibility()
+        self.window.refresh_layer_tree()
+
+
+class RenameLayerCommand(QUndoCommand):
+    """Vratné přejmenování vrstvy značek."""
+
+    def __init__(self, window: "MainWindow", layer_id: str, old_name: str, new_name: str):
+        super().__init__(window.tr("cmd.rename_layer", name=new_name))
+        self.window = window
+        self.layer_id = layer_id
+        self.old_name = old_name
+        self.new_name = new_name
+
+    def redo(self):
+        for layer in self.window.layers:
+            if layer["id"] == self.layer_id:
+                layer["name"] = self.new_name
+                break
+        self.window.refresh_layer_tree()
+
+    def undo(self):
+        for layer in self.window.layers:
+            if layer["id"] == self.layer_id:
+                layer["name"] = self.old_name
+                break
+        self.window.refresh_layer_tree()
+
+
+class DeleteLayerCommand(QUndoCommand):
+    """Vratné smazání vrstvy včetně jejích značek (bez mazání historie Undo/Redo)."""
+
+    def __init__(
+        self,
+        window: "MainWindow",
+        layer_index: int,
+        layer_dict: dict,
+        markers: list[MarkerItem],
+        was_expanded: bool,
+    ):
+        super().__init__(window.tr("cmd.delete_layer", name=layer_dict["name"]))
+        self.window = window
+        self.layer_index = layer_index
+        self.layer_dict = dict(layer_dict)
+        self.markers = list(markers)
+        self.was_expanded = was_expanded
+
+    def redo(self):
+        for item in self.markers:
+            item.setSelected(False)
+            if item.scene() is not None:
+                self.window.scene.removeItem(item)
+        self.window.layers = [l for l in self.window.layers if l["id"] != self.layer_dict["id"]]
+        self.window._expanded_layer_ids.discard(self.layer_dict["id"])
+        if self.window.layers:
+            self.window.active_layer_id = self.window.layers[-1]["id"]
+        self.window._apply_layer_visibility()
+        self.window.sync_ui_from_selection()
+        self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()
+
+    def undo(self):
+        if not any(l["id"] == self.layer_dict["id"] for l in self.window.layers):
+            idx = max(0, min(self.layer_index, len(self.window.layers)))
+            self.window.layers.insert(idx, self.layer_dict)
+        self.window.active_layer_id = self.layer_dict["id"]
+        if self.was_expanded:
+            self.window._expanded_layer_ids.add(self.layer_dict["id"])
+        visible = bool(self.layer_dict.get("visible", True))
+        for item in self.markers:
+            if item.scene() is None:
+                self.window.scene.addItem(item)
+            item.setVisible(visible)
+        self.window._apply_layer_visibility()
+        self.window.sync_ui_from_selection()
+        self.window.refresh_layer_tree()
+        self.window.refresh_dimensions_table()
+        self.window.update_selected_aware_links()

@@ -1,7 +1,9 @@
 from contextlib import contextmanager
+import csv
 import io
 import json
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 import zipfile
 
 from PIL import Image
@@ -10,6 +12,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRect, QRe
 from PySide6.QtGui import QImage, QPageSize, QPainter, QPdfWriter, QPixmap
 from PySide6.QtWidgets import QDialog, QGraphicsItem, QGraphicsScene, QWidget
 
+from dimension_detector import spec_to_shortcodes
 from locales import LocaleManager
 from widgets import PageImportDialog
 
@@ -154,28 +157,22 @@ def _clean_scene_for_render(
     ghost_item: QGraphicsItem,
     crop_item: QGraphicsItem | None,
     debug_item: QGraphicsItem | None = None,
+    aware_item: QGraphicsItem | None = None,
 ):
     selected_backup = scene.selectedItems()
     scene.clearSelection()
-    ghost_was_visible = ghost_item.isVisible()
-    ghost_item.setVisible(False)
-    crop_was_visible = crop_item.isVisible() if crop_item else False
-    if crop_item:
-        crop_item.setVisible(False)
-    debug_was_visible = debug_item.isVisible() if debug_item else False
-    if debug_item:
-        debug_item.setVisible(False)
+    overlays = [item for item in (ghost_item, crop_item, debug_item, aware_item) if item is not None]
+    visibility_backup = [(item, item.isVisible()) for item in overlays]
+    for item in overlays:
+        item.setVisible(False)
 
     try:
         yield
     finally:
         for item in selected_backup:
             item.setSelected(True)
-        ghost_item.setVisible(ghost_was_visible)
-        if crop_item:
-            crop_item.setVisible(crop_was_visible)
-        if debug_item:
-            debug_item.setVisible(debug_was_visible)
+        for item, was_visible in visibility_backup:
+            item.setVisible(was_visible)
 
 
 def render_scene_to_image(
@@ -184,12 +181,13 @@ def render_scene_to_image(
     ghost_item: QGraphicsItem,
     crop_item: QGraphicsItem | None,
     debug_item: QGraphicsItem | None = None,
+    aware_item: QGraphicsItem | None = None,
 ) -> QImage:
     w = bg_pixmap.width()
     h = bg_pixmap.height()
     source_rect = QRectF(0.0, 0.0, float(w), float(h))
 
-    with _clean_scene_for_render(scene, ghost_item, crop_item, debug_item):
+    with _clean_scene_for_render(scene, ghost_item, crop_item, debug_item, aware_item):
         image = QImage(w, h, QImage.Format.Format_ARGB32)
         image.fill(Qt.GlobalColor.white)
         painter = QPainter(image)
@@ -210,12 +208,13 @@ def export_scene_to_file(
     ghost_item: QGraphicsItem,
     crop_item: QGraphicsItem | None,
     debug_item: QGraphicsItem | None = None,
+    aware_item: QGraphicsItem | None = None,
 ):
     w = bg_pixmap.width()
     h = bg_pixmap.height()
     source_rect = QRectF(0.0, 0.0, float(w), float(h))
 
-    with _clean_scene_for_render(scene, ghost_item, crop_item, debug_item):
+    with _clean_scene_for_render(scene, ghost_item, crop_item, debug_item, aware_item):
         if ext == ".pdf":
             writer = QPdfWriter(path)
             writer.setResolution(bg_dpi)
@@ -248,3 +247,210 @@ def export_scene_to_file(
                 image.save(path, "JPEG", 95)
             else:
                 image.save(path, "PNG")
+
+
+_DIM_EXPORT_HEADERS = [
+    "Index",
+    "Balloon",
+    "Specification",
+    "Nom",
+    "Tol+",
+    "Tol-",
+    "Zone",
+    "Kind",
+    "Source",
+    "Confidence (%)",
+    "X (px)",
+    "Y (px)",
+    "Layer",
+]
+
+
+def export_dimensions_csv(path: str, rows: list[dict]):
+    """
+    Exportuje seřazený seznam zakótovaných značek do UTF-8 CSV (s BOM pro Excel).
+    Sloupec Specification transkribuje symboly na standardní ASCII krátké kódy
+    (POS, FLAT, DIA, RA, PM, DEG...), volné ruční specifikace zapisuje doslovně.
+    """
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(_DIM_EXPORT_HEADERS)
+        for seq_idx, r in enumerate(rows, start=1):
+            conf_val = f"{r['confidence'] * 100.0:.1f}" if r.get("confidence", 0.0) > 0.0 else ""
+            spec_csv = spec_to_shortcodes(
+                str(r.get("spec", "")),
+                str(r.get("kind", "")),
+                is_custom=bool(r.get("is_custom", False)),
+            )
+            writer.writerow(
+                [
+                    seq_idx,
+                    r.get("balloon", ""),
+                    spec_csv,
+                    r.get("nominal", ""),
+                    r.get("tol_upper", ""),
+                    r.get("tol_lower", ""),
+                    r.get("zone", ""),
+                    r.get("kind", ""),
+                    r.get("source", ""),
+                    conf_val,
+                    f"{float(r.get('x', 0.0)):.1f}",
+                    f"{float(r.get('y', 0.0)):.1f}",
+                    r.get("layer", ""),
+                ]
+            )
+
+
+def _col_letter(col_idx_1based: int) -> str:
+    letters = []
+    n = col_idx_1based
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters.append(chr(ord("A") + rem))
+    return "".join(reversed(letters))
+
+
+def _xlsx_inline_cell(ref: str, value: str, style_idx: int = 0) -> str:
+    s_attr = f' s="{style_idx}"' if style_idx else ""
+    return f'<c r="{ref}" t="inlineStr"{s_attr}><is><t xml:space="preserve">{xml_escape(str(value))}</t></is></c>'
+
+
+def _xlsx_int_cell(ref: str, value: int, style_idx: int = 0) -> str:
+    s_attr = f' s="{style_idx}"' if style_idx else ""
+    return f'<c r="{ref}"{s_attr}><v>{int(value)}</v></c>'
+
+
+def _xlsx_num_cell(ref: str, value: float, style_idx: int = 0) -> str:
+    s_attr = f' s="{style_idx}"' if style_idx else ""
+    return f'<c r="{ref}"{s_attr}><v>{value:.2f}</v></c>'
+
+
+def export_dimensions_xlsx(path: str, rows: list[dict]):
+    """
+    Exportuje seřazený seznam zakótovaných značek do nativního Excel sešitu (.xlsx)
+    bez nutnosti externích knihoven (čisté OOXML přes zipfile).
+    Sloupec Specification používá písmo Segoe UI Symbol pro GD&T a strojírenské symboly,
+    volné ručně zapsané specifikace jsou zvýrazněny jemným žlutým podbarvením.
+    """
+    col_widths = [8, 10, 28, 13, 11, 11, 8, 12, 10, 14, 10, 10, 15]
+    cols_xml = "".join(
+        f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>'
+        for i, w in enumerate(col_widths, start=1)
+    )
+
+    row_xml_parts: list[str] = []
+    header_cells = "".join(
+        _xlsx_inline_cell(f"{_col_letter(c)}1", title, style_idx=1)
+        for c, title in enumerate(_DIM_EXPORT_HEADERS, start=1)
+    )
+    row_xml_parts.append(f'<row r="1" ht="22" customHeight="1">{header_cells}</row>')
+
+    for idx, r in enumerate(rows, start=2):
+        seq_idx = idx - 1
+        conf = float(r.get("confidence", 0.0))
+        is_custom = bool(r.get("is_custom", False))
+        row_style = 3 if is_custom else 0
+        spec_style = 3 if is_custom else 2
+        cells = [
+            _xlsx_int_cell(f"A{idx}", seq_idx, style_idx=row_style),
+            _xlsx_inline_cell(f"B{idx}", r.get("balloon", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"C{idx}", r.get("spec", ""), style_idx=spec_style),
+            _xlsx_inline_cell(f"D{idx}", r.get("nominal", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"E{idx}", r.get("tol_upper", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"F{idx}", r.get("tol_lower", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"G{idx}", r.get("zone", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"H{idx}", r.get("kind", ""), style_idx=row_style),
+            _xlsx_inline_cell(f"I{idx}", r.get("source", ""), style_idx=row_style),
+            (
+                _xlsx_num_cell(f"J{idx}", round(conf * 100.0, 1), style_idx=row_style)
+                if conf > 0.0
+                else _xlsx_inline_cell(f"J{idx}", "", style_idx=row_style)
+            ),
+            _xlsx_num_cell(f"K{idx}", round(float(r.get("x", 0.0)), 1), style_idx=row_style),
+            _xlsx_num_cell(f"L{idx}", round(float(r.get("y", 0.0)), 1), style_idx=row_style),
+            _xlsx_inline_cell(f"M{idx}", r.get("layer", ""), style_idx=row_style),
+        ]
+        row_xml_parts.append(f'<row r="{idx}">{"".join(cells)}</row>')
+
+    last_row = max(1, len(rows) + 1)
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetViews><sheetView workbookViewId=\"0\">"
+        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        "</sheetView></sheetViews>"
+        f"<cols>{cols_xml}</cols>"
+        f"<sheetData>{''.join(row_xml_parts)}</sheetData>"
+        f'<autoFilter ref="A1:M{last_row}"/>'
+        "</worksheet>"
+    )
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="3">'
+        '<font><sz val="10"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>'
+        '<font><sz val="10"/><name val="Segoe UI Symbol"/></font>'
+        "</fonts>"
+        '<fills count="4">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF9C3"/><bgColor indexed="64"/></patternFill></fill>'
+        "</fills>"
+        '<borders count="2">'
+        "<border><left/><right/><top/><bottom/><diagonal/></border>"
+        '<border><left/><right/><top/><bottom style="thin"><color rgb="FF94A3B8"/></bottom><diagonal/></border>'
+        "</borders>"
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="4">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
+        '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+        '<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        "</cellXfs>"
+        "</styleSheet>"
+    )
+
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        "</Types>"
+    )
+
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>"
+    )
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Ballooned Dimensions" sheetId="1" r:id="rId1"/></sheets>'
+        "</workbook>"
+    )
+
+    wb_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        "</Relationships>"
+    )
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml)
+        zf.writestr("_rels/.rels", rels_xml)
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels_xml)
+        zf.writestr("xl/styles.xml", styles_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)

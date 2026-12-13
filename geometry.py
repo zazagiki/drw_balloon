@@ -319,6 +319,7 @@ def create_zoom_icon(kind: str) -> QIcon:
     painter.end()
     return QIcon(pm)
 
+
 def create_debug_detect_icon() -> QIcon:
     """Vygeneruje vektorovou ikonu detekce kót (bounding box + zaměřovač)."""
     size = 24
@@ -333,7 +334,6 @@ def create_debug_detect_icon() -> QIcon:
     painter.setBrush(QBrush(QColor(0, 120, 215, 55)))
     painter.drawRoundedRect(box, 2.0, 2.0)
 
-    # Rohové značky bounding boxu
     corner_pen = QPen(QColor("#1E1E1E"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap)
     painter.setPen(corner_pen)
     painter.drawLine(QLineF(3.0, 8.5, 3.0, 5.0))
@@ -347,6 +347,77 @@ def create_debug_detect_icon() -> QIcon:
     painter.setFont(font)
     painter.setPen(QPen(QColor("#005A9E")))
     painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "Ø±")
+
+    painter.end()
+    return QIcon(pm)
+
+
+def create_aware_balloon_icon() -> QIcon:
+    """Vygeneruje vektorovou ikonu pro Aware Ballooning (kapka + 90° kužel detekce)."""
+    size = 24
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    # 90° detekční výseč vpravo dolů od špičky (11.5, 11.5)
+    cone_path = QPainterPath()
+    cone_path.moveTo(11.5, 11.5)
+    cone_path.lineTo(21.5, 11.5)
+    cone_path.arcTo(QRectF(1.5, 1.5, 20.0, 20.0), 0.0, -90.0)
+    cone_path.closeSubpath()
+    painter.setPen(QPen(QColor("#16A34A"), 1.2, Qt.PenStyle.DashLine))
+    painter.setBrush(QBrush(QColor(22, 163, 74, 65)))
+    painter.drawPath(cone_path)
+
+    # Zvýrazněný cíl uvnitř kužele
+    painter.setPen(QPen(QColor("#15803D"), 1.2))
+    painter.setBrush(QBrush(QColor("#DCFCE7")))
+    painter.drawRoundedRect(QRectF(14.0, 14.5, 7.2, 5.2), 1.0, 1.0)
+
+    # Značka (kapka mířící pod úhlem 45° do výseče)
+    outer_path, center, r_in = build_marker_geometry(8.2, 45)
+    painter.save()
+    painter.translate(11.5, 11.5)
+    painter.setPen(QPen(QColor("#1E1E1E"), 0.9))
+    painter.setBrush(QBrush(QColor("#E51C23")))
+    painter.drawPath(outer_path)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(QColor("#FFFFFF")))
+    painter.drawEllipse(center, r_in, r_in)
+    painter.restore()
+
+    painter.end()
+    return QIcon(pm)
+
+
+def create_table_list_icon() -> QIcon:
+    """Vygeneruje vektorovou ikonu tabulky / seznamu zakótovaných značek."""
+    size = 24
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    frame = QRectF(3.0, 4.0, 18.0, 16.0)
+    painter.setPen(QPen(QColor("#1E1E1E"), 1.4))
+    painter.setBrush(QBrush(QColor("#FFFFFF")))
+    painter.drawRoundedRect(frame, 1.8, 1.8)
+
+    # Hlavička tabulky
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(QColor("#0078D7")))
+    painter.drawRect(QRectF(3.7, 4.7, 16.6, 4.0))
+
+    # Mřížka řádků a sloupců
+    grid_pen = QPen(QColor("#64748B"), 1.0)
+    painter.setPen(grid_pen)
+    painter.drawLine(QLineF(3.5, 12.5, 20.5, 12.5))
+    painter.drawLine(QLineF(3.5, 16.2, 20.5, 16.2))
+    painter.drawLine(QLineF(8.5, 8.7, 8.5, 19.5))
+    painter.drawLine(QLineF(14.5, 8.7, 14.5, 19.5))
 
     painter.end()
     return QIcon(pm)

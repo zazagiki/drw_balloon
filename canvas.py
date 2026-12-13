@@ -12,6 +12,8 @@ class CanvasView(QGraphicsView):
     zoomChanged = Signal(float)
     diameterWheelRequested = Signal(int)
     placeClicked = Signal(QPointF)
+    hoverMoved = Signal(QPointF)
+    hoverLeft = Signal()
     itemsMoved = Signal(list)
     switchToSelectRequested = Signal()
     cropConfirmed = Signal(QRectF)
@@ -33,10 +35,13 @@ class CanvasView(QGraphicsView):
         self.viewport().setAcceptDrops(True)
         self.setBackgroundBrush(QBrush(QColor("#2B2B2B")))
 
-        self.mode = "place"  # "place", "select", "crop"
+        self.mode = "place_aware"  # "crop", "select", "place", "place_aware"
         self.ghost_item = GhostPreviewItem()
         self.ghost_item.setVisible(False)
         self.scene().addItem(self.ghost_item)
+
+        self.snapped_place_pos: QPointF | None = None
+        self.last_hover_scene_pos: QPointF | None = None
 
         self.crop_item: CropOverlayItem | None = None
         self._crop_action: str | None = None
@@ -48,26 +53,34 @@ class CanvasView(QGraphicsView):
         self._pan_start = QPoint()
         self._drag_start_positions: dict[MarkerItem, QPointF] = {}
 
+    def is_place_mode(self) -> bool:
+        return self.mode in ("place", "place_aware")
+
     def set_mode(self, mode: str):
         if self.mode == "crop" and mode != "crop":
             self._remove_crop_overlay()
 
         self.mode = mode
-        if mode == "place":
+        self.snapped_place_pos = None
+        if mode in ("place", "place_aware"):
             self.scene().clearSelection()
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             ctrl_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor if ctrl_held else Qt.CursorShape.CrossCursor)
-            self.ghost_item.setVisible(not ctrl_held)
+            self.ghost_item.setVisible(not ctrl_held and self.underMouse())
+            if mode == "place":
+                self.hoverLeft.emit()
         elif mode == "select":
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
             self.ghost_item.setVisible(False)
+            self.hoverLeft.emit()
         elif mode == "crop":
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
             self.ghost_item.setVisible(False)
             self.scene().clearSelection()
+            self.hoverLeft.emit()
             self._create_crop_overlay()
 
     def _stop_panning(self):
@@ -119,13 +132,16 @@ class CanvasView(QGraphicsView):
             super().wheelEvent(event)
 
     def enterEvent(self, event):
-        if self.mode == "place" and not self._panning:
+        if self.is_place_mode() and not self._panning:
             ctrl_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
             self.ghost_item.setVisible(not ctrl_held)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self.ghost_item.setVisible(False)
+        self.snapped_place_pos = None
+        self.last_hover_scene_pos = None
+        self.hoverLeft.emit()
         super().leaveEvent(event)
 
     def contextMenuEvent(self, event):
@@ -136,8 +152,10 @@ class CanvasView(QGraphicsView):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Control and self.mode == "place" and not self._panning:
+        if event.key() == Qt.Key.Key_Control and self.is_place_mode() and not self._panning:
             self.ghost_item.setVisible(False)
+            self.snapped_place_pos = None
+            self.hoverLeft.emit()
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         elif self.mode == "crop" and self.crop_item is not None:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -151,10 +169,12 @@ class CanvasView(QGraphicsView):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event):
-        if event.key() == Qt.Key.Key_Control and self.mode == "place" and not self._panning:
+        if event.key() == Qt.Key.Key_Control and self.is_place_mode() and not self._panning:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
             if self.underMouse():
                 self.ghost_item.setVisible(True)
+                if self.last_hover_scene_pos is not None:
+                    self.hoverMoved.emit(self.last_hover_scene_pos)
         super().keyReleaseEvent(event)
 
     def mousePressEvent(self, event):
@@ -164,6 +184,8 @@ class CanvasView(QGraphicsView):
             self._pan_start = event.position().toPoint()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             self.ghost_item.setVisible(False)
+            self.snapped_place_pos = None
+            self.hoverLeft.emit()
             event.accept()
             return
 
@@ -180,7 +202,7 @@ class CanvasView(QGraphicsView):
                 event.accept()
                 return
 
-            if self.mode == "place":
+            if self.is_place_mode():
                 if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
                     self.switchToSelectRequested.emit()
                     clicked_item = self.itemAt(event.position().toPoint())
@@ -195,7 +217,12 @@ class CanvasView(QGraphicsView):
                     }
                     return
                 else:
-                    self.placeClicked.emit(scene_pos)
+                    place_pt = (
+                        self.snapped_place_pos
+                        if (self.mode == "place_aware" and self.snapped_place_pos is not None)
+                        else scene_pos
+                    )
+                    self.placeClicked.emit(place_pt)
                     event.accept()
                     return
 
@@ -224,6 +251,7 @@ class CanvasView(QGraphicsView):
             return
 
         scene_pos = self.mapToScene(event.position().toPoint())
+        self.last_hover_scene_pos = scene_pos
 
         if self.mode == "crop" and self.crop_item is not None and self._crop_action is not None:
             sr = self.scene().sceneRect()
@@ -254,11 +282,12 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
-        if self.mode == "place":
+        if self.is_place_mode():
             ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-            self.ghost_item.setPos(scene_pos)
             if ctrl_held:
                 self.ghost_item.setVisible(False)
+                self.snapped_place_pos = None
+                self.hoverLeft.emit()
                 hover_item = self.itemAt(event.position().toPoint())
                 self.viewport().setCursor(
                     Qt.CursorShape.PointingHandCursor
@@ -267,8 +296,12 @@ class CanvasView(QGraphicsView):
                 )
             else:
                 self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+                self.ghost_item.setPos(scene_pos)
                 if not self.ghost_item.isVisible():
                     self.ghost_item.setVisible(True)
+                self.hoverMoved.emit(scene_pos)
+        elif self.mode == "select":
+            self.hoverMoved.emit(scene_pos)
 
         super().mouseMoveEvent(event)
 

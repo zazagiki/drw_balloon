@@ -18,9 +18,11 @@ from PySide6.QtGui import (
     QUndoStack,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QColorDialog,
+    QComboBox,
     QDialog,
     QDockWidget,
     QFileDialog,
@@ -47,10 +49,13 @@ from PySide6.QtWidgets import (
 
 from canvas import CanvasView
 from commands import (
+    AddLayerCommand,
     AddMarkerCommand,
+    DeleteLayerCommand,
     DeleteMarkersCommand,
     EditMarkersCommand,
     MoveMarkersCommand,
+    RenameLayerCommand,
     TransformBackgroundCommand,
 )
 from config import (
@@ -62,20 +67,29 @@ from config import (
 )
 from dimension_detector import (
     DetectedDimension,
-    detect_from_pdf,
+    compose_specification,
+    compute_iso_zone,
+    detect_from_pdf_hybrid,
     detect_from_raster_rgb,
+    find_aware_detection,
     is_raster_ocr_available,
+    parse_spec_input,
+    update_gdt_spec_tolerance,
 )
 from geometry import (
     create_align_icon,
+    create_aware_balloon_icon,
     create_debug_detect_icon,
     create_direction_icon,
     create_mode_icon,
+    create_table_list_icon,
     create_zoom_icon,
 )
-from items import DebugDetectionsOverlayItem, MarkerItem
+from items import AwareTargetOverlayItem, DebugDetectionsOverlayItem, MarkerItem
 from locales import LocaleManager
 from project_io import (
+    export_dimensions_csv,
+    export_dimensions_xlsx,
     export_scene_to_file,
     load_bproj_archive,
     load_raster_or_pdf_file,
@@ -83,7 +97,7 @@ from project_io import (
     render_scene_to_image,
     save_bproj_archive,
 )
-from widgets import ChangeDpiDialog, LayerTreeWidget
+from widgets import ChangeDpiDialog, DimensionsTableWidget, LayerTreeWidget
 
 
 class DetectionWorker(QThread):
@@ -122,7 +136,7 @@ class DetectionWorker(QThread):
     def run(self):
         try:
             if self.pdf_bytes is not None:
-                dets = detect_from_pdf(
+                dets, mode_label = detect_from_pdf_hybrid(
                     self.pdf_bytes,
                     self.page_index,
                     self.dpi,
@@ -135,7 +149,7 @@ class DetectionWorker(QThread):
                     filter_border=self.filter_border,
                     filter_titleblock=self.filter_titleblock,
                 )
-                self.finishedDetection.emit(self.generation_id, dets, "vector PDF")
+                self.finishedDetection.emit(self.generation_id, dets, mode_label)
             elif self.rgb_bytes is not None:
                 dets = detect_from_raster_rgb(
                     self.rgb_bytes,
@@ -178,10 +192,16 @@ class MainWindow(QMainWindow):
         self.pdf_rotation: int = 0
         self.pdf_crop_norm: tuple[float, float, float, float] | None = None
 
-        # Debug vrstva detekovaných kót a asynchronní detekce
+        # Debug vrstva detekovaných kót, Aware Ballooning překryv a asynchronní detekce
         self.debug_overlay = DebugDetectionsOverlayItem()
         self.debug_overlay.setVisible(False)
         self.scene.addItem(self.debug_overlay)
+
+        self.aware_overlay = AwareTargetOverlayItem()
+        self.aware_overlay.set_show_cone(self.settings.value("ui/show_aware_cone", False, type=bool))
+        self.scene.addItem(self.aware_overlay)
+        self._aware_matched: DetectedDimension | None = None
+
         self._detect_generation: int = 0
         self._detect_worker: DetectionWorker | None = None
         self._active_workers: list[DetectionWorker] = []
@@ -191,7 +211,9 @@ class MainWindow(QMainWindow):
         self.source_stem: str = "projekt"
         self.source_dir: str = ""
         self.current_project_path: str | None = None
-        self._mode_before_crop: str = "place"
+        saved_place_mode = str(self.settings.value("ui/last_place_mode", "place_aware"))
+        self._last_place_mode: str = saved_place_mode if saved_place_mode in ("place", "place_aware") else "place_aware"
+        self._mode_before_crop: str = self._last_place_mode
 
         # Vrstvy značek
         self.layers: list[dict] = []
@@ -208,6 +230,7 @@ class MainWindow(QMainWindow):
 
         self._updating_ui = False
         self._updating_tree = False
+        self._updating_dims_table = False
         self._slider_start_states: list[tuple[MarkerItem, dict]] | None = None
 
         self._init_default_layers()
@@ -215,6 +238,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._build_right_dock()
+        self._build_dimensions_dock()
         self._connect_signals()
 
         self._updating_ui = True
@@ -228,7 +252,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.current_theme)
         self._update_direction_icons()
         self._sync_ghost()
-        self.set_editor_mode("place")
+        self.set_editor_mode(self._last_place_mode)
         self.statusBar().showMessage(self.tr("status.ready"))
 
     def tr(self, key: str, **kwargs) -> str:
@@ -248,6 +272,8 @@ class MainWindow(QMainWindow):
         self.settings.setValue("style/text_color", self.cur_text_color.name())
         self.settings.setValue("style/auto_num", self.auto_num_cb.isChecked())
         self.settings.setValue("style/pad", self.pad_spin.value())
+        self.settings.setValue("ui/last_place_mode", self._last_place_mode)
+        self.settings.setValue("ui/show_aware_cone", self.act_show_aware_cone.isChecked())
 
     def _update_window_title(self):
         try:
@@ -266,8 +292,14 @@ class MainWindow(QMainWindow):
             r_txt = self.undo_stack.redoText()
         except RuntimeError:
             return
-        self.act_undo.setText(f"{self.tr('act.undo')} {u_txt}".strip())
-        self.act_redo.setText(f"{self.tr('act.redo')} {r_txt}".strip())
+        u_label = f"{self.tr('act.undo')} {u_txt}".strip()
+        r_label = f"{self.tr('act.redo')} {r_txt}".strip()
+        self.act_undo.setText(u_label)
+        self.act_redo.setText(r_label)
+        u_sc = self.act_undo.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        r_sc = self.act_redo.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        self.act_undo.setToolTip(f"{u_label} ({u_sc})" if u_sc else u_label)
+        self.act_redo.setToolTip(f"{r_label} ({r_sc})" if r_sc else r_label)
 
     # --- Přepínání jazyka a barevného motivu ---
 
@@ -303,6 +335,7 @@ class MainWindow(QMainWindow):
                 pass
             app.setPalette(app.style().standardPalette())
             self.view.setBackgroundBrush(QBrush(QColor("#2B2B2B")))
+            self.refresh_dimensions_table()
             return
 
         palette = QPalette()
@@ -346,6 +379,11 @@ class MainWindow(QMainWindow):
             self.view.setBackgroundBrush(QBrush(QColor("#313335")))
 
         app.setPalette(palette)
+        self.refresh_dimensions_table()
+
+    def _set_action_tip_with_shortcut(self, action: QAction, text: str):
+        sc = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        action.setToolTip(f"{text} ({sc})" if sc else text)
 
     def retranslate_ui(self):
         # Menu
@@ -361,12 +399,18 @@ class MainWindow(QMainWindow):
 
         # Akce - Soubor
         self.act_new_proj.setText(self.tr("act.new_proj"))
+        self._set_action_tip_with_shortcut(self.act_new_proj, self.tr("act.new_proj"))
         self.act_open.setText(self.tr("act.open"))
+        self._set_action_tip_with_shortcut(self.act_open, self.tr("act.open"))
         self.act_paste_bg.setText(self.tr("act.paste_bg"))
         self.act_open_proj.setText(self.tr("act.open_proj"))
         self.act_save_proj.setText(self.tr("act.save_proj"))
+        self._set_action_tip_with_shortcut(self.act_save_proj, self.tr("act.save_proj"))
         self.act_save_proj_as.setText(self.tr("act.save_proj_as"))
         self.act_export.setText(self.tr("act.export"))
+        self._set_action_tip_with_shortcut(self.act_export, self.tr("act.export"))
+        self.act_export_dims.setText(self.tr("act.export_dims"))
+        self._set_action_tip_with_shortcut(self.act_export_dims, self.tr("act.export_dims"))
         self.act_copy_export.setText(self.tr("act.copy_export"))
         self.act_exit.setText(self.tr("act.exit"))
 
@@ -386,13 +430,15 @@ class MainWindow(QMainWindow):
         self.act_dist_v.setText(self.tr("act.dist_v"))
         self.act_delete.setText(self.tr("act.delete"))
 
-        # Režimy
-        self.act_mode_place.setText(self.tr("act.mode_place"))
-        self.act_mode_place.setToolTip(self.tr("tip.mode_place"))
-        self.act_mode_select.setText(self.tr("act.mode_select"))
-        self.act_mode_select.setToolTip(self.tr("tip.mode_select"))
+        # Režimy (pořadí na liště: C · V · B)
         self.act_mode_crop.setText(self.tr("act.mode_crop"))
         self.act_mode_crop.setToolTip(self.tr("tip.mode_crop"))
+        self.act_mode_select.setText(self.tr("act.mode_select"))
+        self.act_mode_select.setToolTip(self.tr("tip.mode_select"))
+        self.act_mode_place.setText(self.tr("act.mode_place"))
+        self.act_mode_place.setToolTip(self.tr("tip.mode_place"))
+        self.act_mode_place_aware.setText(self.tr("act.mode_place_aware"))
+        self.act_mode_place_aware.setToolTip(self.tr("tip.mode_place_aware"))
 
         # Zobrazení & lišta
         self.act_zoom_in.setText(self.tr("act.zoom_in"))
@@ -400,6 +446,8 @@ class MainWindow(QMainWindow):
         self.act_zoom_100.setText(self.tr("act.zoom_100"))
         self.act_fit.setText(self.tr("act.fit"))
 
+        self.act_show_aware_cone.setText(self.tr("act.show_aware_cone"))
+        self.act_show_aware_cone.setToolTip(self.tr("tip.show_aware_cone"))
         self.act_debug_detect.setText(self.tr("act.debug_detect"))
         self.act_debug_detect.setToolTip(self.tr("tip.debug_detect"))
         self.act_filter_boilerplate.setText(self.tr("act.filter_boilerplate"))
@@ -464,6 +512,11 @@ class MainWindow(QMainWindow):
         self.btn_del_layer.setText(self.tr("dock.btn_del_layer"))
         self.btn_show_all.setText(self.tr("dock.btn_show_all"))
 
+        self.dims_dock.setWindowTitle(self.tr("dock.dims_title"))
+        self.dims_dock.toggleViewAction().setText(self.tr("act.dims_dock"))
+        self.dims_dock.toggleViewAction().setToolTip(self.tr("tip.dims_dock"))
+        self.dims_table.retranslate_ui(self.loc)
+
         for code, act in self.lang_actions.items():
             act.setChecked(code == self.loc.current_lang)
 
@@ -473,6 +526,7 @@ class MainWindow(QMainWindow):
 
         self.sync_ui_from_selection()
         self.refresh_layer_tree()
+        self.refresh_dimensions_table()
         self._rebuild_recent_menu()
         self._update_window_title()
 
@@ -564,6 +618,10 @@ class MainWindow(QMainWindow):
         self.act_export.setShortcut(QKeySequence("Ctrl+E"))
         self.act_export.triggered.connect(self.export_document)
 
+        self.act_export_dims = QAction(create_table_list_icon(), "", self)
+        self.act_export_dims.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        self.act_export_dims.triggered.connect(self.export_dimensions_list)
+
         self.act_copy_export = QAction("", self)
         self.act_copy_export.setShortcut(QKeySequence("Ctrl+Shift+C"))
         self.act_copy_export.triggered.connect(self.copy_result_to_clipboard)
@@ -612,24 +670,28 @@ class MainWindow(QMainWindow):
         self.act_delete.setShortcut(QKeySequence.StandardKey.Delete)
         self.act_delete.triggered.connect(self.delete_selected_markers)
 
-        # Nástroje / režimy
+        # Nástroje / režimy (C · V · B)
         self.mode_group = QActionGroup(self)
-        self.act_mode_place = QAction(create_mode_icon("place"), "", self)
-        self.act_mode_place.setCheckable(True)
-        self.act_mode_place.setChecked(True)
-        self.act_mode_place.triggered.connect(lambda: self.set_editor_mode("place"))
+        self.act_mode_crop = QAction(create_mode_icon("crop"), "", self)
+        self.act_mode_crop.setCheckable(True)
+        self.act_mode_crop.triggered.connect(self.start_crop_mode)
 
         self.act_mode_select = QAction(create_mode_icon("select"), "", self)
         self.act_mode_select.setCheckable(True)
         self.act_mode_select.triggered.connect(lambda: self.set_editor_mode("select"))
 
-        self.act_mode_crop = QAction(create_mode_icon("crop"), "", self)
-        self.act_mode_crop.setCheckable(True)
-        self.act_mode_crop.triggered.connect(self.start_crop_mode)
+        self.act_mode_place = QAction(create_mode_icon("place"), "", self)
+        self.act_mode_place.setCheckable(True)
+        self.act_mode_place.triggered.connect(lambda: self.set_editor_mode("place"))
 
-        self.mode_group.addAction(self.act_mode_place)
-        self.mode_group.addAction(self.act_mode_select)
+        self.act_mode_place_aware = QAction(create_aware_balloon_icon(), "", self)
+        self.act_mode_place_aware.setCheckable(True)
+        self.act_mode_place_aware.triggered.connect(lambda: self.set_editor_mode("place_aware"))
+
         self.mode_group.addAction(self.act_mode_crop)
+        self.mode_group.addAction(self.act_mode_select)
+        self.mode_group.addAction(self.act_mode_place)
+        self.mode_group.addAction(self.act_mode_place_aware)
 
         # Zobrazení
         self.act_zoom_in = QAction(create_zoom_icon("in"), "", self)
@@ -648,7 +710,12 @@ class MainWindow(QMainWindow):
         self.act_fit.setShortcut(QKeySequence("Ctrl+9"))
         self.act_fit.triggered.connect(self.fit_to_view)
 
-        # Debug detekce kót
+        # Volby Aware & Debug detekce kót (pouze v menu Zobrazení)
+        self.act_show_aware_cone = QAction("", self)
+        self.act_show_aware_cone.setCheckable(True)
+        self.act_show_aware_cone.setChecked(self.settings.value("ui/show_aware_cone", False, type=bool))
+        self.act_show_aware_cone.toggled.connect(self.toggle_show_aware_cone)
+
         self.act_debug_detect = QAction(create_debug_detect_icon(), "", self)
         self.act_debug_detect.setCheckable(True)
         self.act_debug_detect.setChecked(False)
@@ -702,6 +769,7 @@ class MainWindow(QMainWindow):
         self.menu_file.addAction(self.act_save_proj_as)
         self.menu_file.addSeparator()
         self.menu_file.addAction(self.act_export)
+        self.menu_file.addAction(self.act_export_dims)
         self.menu_file.addAction(self.act_copy_export)
         self.menu_file.addSeparator()
         self.menu_file.addAction(self.act_exit)
@@ -731,6 +799,7 @@ class MainWindow(QMainWindow):
         self.menu_view.addAction(self.act_zoom_100)
         self.menu_view.addAction(self.act_fit)
         self.menu_view.addSeparator()
+        self.menu_view.addAction(self.act_show_aware_cone)
         self.menu_view.addAction(self.act_debug_detect)
         self.menu_view.addAction(self.act_filter_boilerplate)
         self.menu_view.addSeparator()
@@ -778,7 +847,7 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self):
         self.toolbar = QToolBar("", self)
         self.toolbar.setMovable(False)
-        self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.addToolBar(self.toolbar)
 
         self.toolbar.addAction(self.act_new_proj)
@@ -791,16 +860,15 @@ class MainWindow(QMainWindow):
         self.toolbar.addAction(self.act_redo)
         self.toolbar.addSeparator()
 
-        self.toolbar.addAction(self.act_mode_place)
-        self.toolbar.addAction(self.act_mode_select)
+        # Režimy seřazené podle klávesové řady C · V · B
         self.toolbar.addAction(self.act_mode_crop)
+        self.toolbar.addAction(self.act_mode_select)
+        self.toolbar.addAction(self.act_mode_place)
+        self.toolbar.addAction(self.act_mode_place_aware)
         self.toolbar.addSeparator()
 
         for act in (self.act_align_left, self.act_align_right, self.act_align_top, self.act_align_bottom):
             self.toolbar.addAction(act)
-            btn = self.toolbar.widgetForAction(act)
-            if btn is not None:
-                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.toolbar.addSeparator()
 
         self.act_tb_zout = QAction(create_zoom_icon("out"), "", self)
@@ -817,12 +885,8 @@ class MainWindow(QMainWindow):
 
         for act in (self.act_tb_zout, self.act_tb_z100, self.act_tb_fit, self.act_tb_zin):
             self.toolbar.addAction(act)
-            btn = self.toolbar.widgetForAction(act)
-            if btn is not None:
-                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
 
         self.toolbar.addSeparator()
-        self.toolbar.addAction(self.act_debug_detect)
 
         self.bg_info_label = QLabel("")
         self.zoom_label = QLabel(" 100 % ")
@@ -953,6 +1017,35 @@ class MainWindow(QMainWindow):
         self.dock.setWidget(container)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
 
+    def _build_dimensions_dock(self):
+        self.dims_dock = QDockWidget("", self)
+        self.dims_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+        )
+        self.dims_dock.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self.dims_table = DimensionsTableWidget(self.dims_dock)
+        self.dims_dock.setWidget(self.dims_table)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dims_dock)
+        self.resizeDocks([self.dims_dock], [360], Qt.Orientation.Horizontal)
+
+        toggle_act = self.dims_dock.toggleViewAction()
+        toggle_act.setIcon(create_table_list_icon())
+        self.menu_view.addAction(toggle_act)
+        self.toolbar.addAction(toggle_act)
+
+    def on_shortcodes_panel_toggled(self, opened: bool, target_w: int):
+        self._dims_dock_target_w = max(260, int(target_w))
+        self.resizeDocks([self.dims_dock], [self._dims_dock_target_w], Qt.Orientation.Horizontal)
+        QTimer.singleShot(
+            0,
+            lambda: self.resizeDocks(
+                [self.dims_dock], [self._dims_dock_target_w], Qt.Orientation.Horizontal
+            ),
+        )
+
     def _connect_signals(self):
         self.undo_stack.cleanChanged.connect(self._update_window_title)
         self.undo_stack.undoTextChanged.connect(self._update_undo_redo_texts)
@@ -961,6 +1054,8 @@ class MainWindow(QMainWindow):
         self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f" {int(round(z * 100))} % "))
         self.view.diameterWheelRequested.connect(self.on_diameter_wheel)
         self.view.placeClicked.connect(self.on_canvas_place_clicked)
+        self.view.hoverMoved.connect(self.on_canvas_hover_moved)
+        self.view.hoverLeft.connect(self.on_canvas_hover_left)
         self.view.itemsMoved.connect(self.on_items_moved)
         self.view.switchToSelectRequested.connect(lambda: self.set_editor_mode("select"))
         self.view.cropConfirmed.connect(self.commit_crop)
@@ -991,6 +1086,13 @@ class MainWindow(QMainWindow):
         self.btn_add_layer.clicked.connect(self.add_layer)
         self.btn_del_layer.clicked.connect(self.delete_active_layer)
         self.btn_show_all.clicked.connect(self.show_all_layers)
+
+        self.dims_table.markersSelected.connect(self.on_dims_table_selection_changed)
+        self.dims_table.markerFieldEdited.connect(self.on_dims_table_field_edited)
+        self.dims_table.markerSpecEdited.connect(self.on_dims_table_spec_edited)
+        self.dims_table.deleteRequested.connect(self.on_dims_table_delete_requested)
+        self.dims_table.exportRequested.connect(self.export_dimensions_list)
+        self.dims_table.shortcodesToggled.connect(self.on_shortcodes_panel_toggled)
 
     # --- Asynchronní detekce kót a debug vrstva ---
 
@@ -1071,19 +1173,128 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 self.tr("status.detect_done", mode=mode_label, count=len(detections))
             )
+        if (
+            self.view.mode == "place_aware"
+            and self.view.underMouse()
+            and self.view.last_hover_scene_pos is not None
+        ):
+            self._refresh_aware_preview(self.view.last_hover_scene_pos)
+
+    # --- Aware Ballooning (90° kužel tečen šipky + zvýraznění inkoustu) ---
+
+    def toggle_show_aware_cone(self, enabled: bool):
+        self.settings.setValue("ui/show_aware_cone", enabled)
+        self.aware_overlay.set_show_cone(enabled)
+
+    def activate_or_toggle_place_mode(self):
+        """Klávesa B: z jiného režimu aktivuje naposledy použitý režim vkládání;
+        při opakovaném stisku přepíná mezi ručním a chytrým (Aware) vkládáním."""
+        if self.view.mode == "place":
+            self.set_editor_mode("place_aware")
+        elif self.view.mode == "place_aware":
+            self.set_editor_mode("place")
+        else:
+            self.set_editor_mode(self._last_place_mode)
+
+    def _clear_aware_preview(self):
+        was_matched = self._aware_matched is not None
+        self._aware_matched = None
+        self.view.snapped_place_pos = None
+        self.aware_overlay.clear_live_state()
+        if was_matched and self.view.mode == "place_aware":
+            self.statusBar().showMessage(self.tr("status.mode_place_aware"))
+
+    def _refresh_aware_preview(self, scene_pos: QPointF):
+        if self.view.mode != "place_aware" or self.bg_pixmap.isNull():
+            self._clear_aware_preview()
+            return
+
+        prev_matched = self._aware_matched
+        dets = self.debug_overlay.detections()
+        matched, snap_pt = find_aware_detection(
+            scene_pos.x(),
+            scene_pos.y(),
+            self.cur_angle,
+            self.cur_diameter,
+            dets,
+        )
+        self._aware_matched = matched
+        if snap_pt is not None:
+            qsnap = QPointF(snap_pt[0], snap_pt[1])
+            self.view.snapped_place_pos = qsnap
+            self.view.ghost_item.setPos(qsnap)
+        else:
+            self.view.snapped_place_pos = None
+            self.view.ghost_item.setPos(scene_pos)
+
+        self.aware_overlay.set_live_state(
+            True,
+            tip_pos=scene_pos,
+            angle_deg=self.cur_angle,
+            diameter=self.cur_diameter,
+            matched=matched,
+            snapped_pos=snap_pt,
+        )
+
+        if matched is not None:
+            spec_str = compose_specification(
+                matched.kind, matched.nominal, matched.tol_upper, matched.tol_lower
+            )
+            self.statusBar().showMessage(
+                self.tr(
+                    "status.aware_target",
+                    kind=matched.kind,
+                    spec=spec_str or matched.raw_text,
+                    conf=int(round(matched.confidence * 100.0)),
+                    source=matched.source,
+                )
+            )
+        elif prev_matched is not None:
+            self.statusBar().showMessage(self.tr("status.mode_place_aware"))
+
+    def on_canvas_hover_moved(self, scene_pos: QPointF):
+        if self.debug_overlay.isVisible():
+            hovered = self.debug_overlay.hit_test(scene_pos)
+            self.debug_overlay.set_hovered_uid(hovered.uid if hovered is not None else None)
+
+        if self.view.mode == "place_aware":
+            self._refresh_aware_preview(scene_pos)
+        else:
+            self._clear_aware_preview()
+
+    def on_canvas_hover_left(self):
+        self.debug_overlay.set_hovered_uid(None)
+        self._clear_aware_preview()
 
     # --- Přepínání režimů ---
 
     def set_editor_mode(self, mode: str):
         if mode == "place":
+            self._last_place_mode = "place"
+            self.settings.setValue("ui/last_place_mode", "place")
+            self._clear_aware_preview()
             self.act_mode_place.setChecked(True)
             self.view.set_mode("place")
+            if self.view.last_hover_scene_pos is not None and self.view.ghost_item.isVisible():
+                self.view.ghost_item.setPos(self.view.last_hover_scene_pos)
             self.statusBar().showMessage(self.tr("status.mode_place"))
+        elif mode == "place_aware":
+            self._last_place_mode = "place_aware"
+            self.settings.setValue("ui/last_place_mode", "place_aware")
+            self.act_mode_place_aware.setChecked(True)
+            self.view.set_mode("place_aware")
+            self.statusBar().showMessage(self.tr("status.mode_place_aware"))
+            if not self.bg_pixmap.isNull() and not self.debug_overlay.detections() and not self._active_workers:
+                self.run_dimension_detection()
+            if self.view.underMouse() and self.view.last_hover_scene_pos is not None:
+                self._refresh_aware_preview(self.view.last_hover_scene_pos)
         elif mode == "select":
+            self._clear_aware_preview()
             self.act_mode_select.setChecked(True)
             self.view.set_mode("select")
             self.statusBar().showMessage(self.tr("status.mode_select"))
         elif mode == "crop":
+            self._clear_aware_preview()
             self.act_mode_crop.setChecked(True)
             self.view.set_mode("crop")
             self.statusBar().showMessage(self.tr("status.mode_crop"))
@@ -1091,7 +1302,8 @@ class MainWindow(QMainWindow):
     def start_crop_mode(self):
         if self.bg_pixmap.isNull():
             QMessageBox.warning(self, self.tr("act.crop_bg"), self.tr("msg.warn.no_bg_crop"))
-            self.set_editor_mode("place" if self.act_mode_place.isChecked() else "select")
+            fallback = self.view.mode if self.view.mode in ("place", "place_aware", "select") else self._last_place_mode
+            self.set_editor_mode(fallback)
             return
         if self.view.mode != "crop":
             self._mode_before_crop = self.view.mode
@@ -1259,16 +1471,27 @@ class MainWindow(QMainWindow):
         self._save_style_defaults()
         self._sync_ghost()
 
-        if self.view.mode == "place" and self.view.underMouse():
+        if self.view.is_place_mode() and self.view.underMouse():
             vp_pos = self.view.viewport().mapFromGlobal(QCursor.pos())
-            self.view.ghost_item.setPos(self.view.mapToScene(vp_pos))
+            scene_pt = self.view.mapToScene(vp_pos)
+            self.view.last_hover_scene_pos = scene_pt
+            self.view.ghost_item.setPos(scene_pt)
             self.view.ghost_item.setVisible(True)
+            if self.view.mode == "place_aware":
+                self._refresh_aware_preview(scene_pt)
 
     def on_angle_selected(self, angle: int | None):
         self.cur_angle = None if angle is None else (angle % 360)
         for ang, btn in self.angle_buttons.items():
             btn.setChecked(ang == self.cur_angle)
         self._sync_ghost()
+
+        if (
+            self.view.mode == "place_aware"
+            and self.view.underMouse()
+            and self.view.last_hover_scene_pos is not None
+        ):
+            self._refresh_aware_preview(self.view.last_hover_scene_pos)
 
         if self._updating_ui:
             return
@@ -1323,6 +1546,108 @@ class MainWindow(QMainWindow):
     def on_scene_selection_changed(self):
         self.sync_ui_from_selection()
         self.sync_tree_selection_from_scene()
+        self.update_selected_aware_links()
+        if not self._updating_dims_table:
+            self.dims_table.sync_selection(set(self._selected_markers()))
+
+    def refresh_dimensions_table(self):
+        if not hasattr(self, "dims_table"):
+            return
+        self.dims_table.refresh_rows(self._all_markers(), set(self._selected_markers()))
+
+    def update_selected_aware_links(self):
+        if not hasattr(self, "aware_overlay"):
+            return
+        links: list[tuple[QPointF, tuple[float, float, float, float], str]] = []
+        for m in self._selected_markers():
+            if m.dim_rect is not None:
+                lbl = f"#{m.text} {m.dim_nominal}".strip() if m.dim_nominal else f"#{m.text}"
+                links.append((QPointF(m.pos()), m.dim_rect, lbl))
+        self.aware_overlay.set_selected_links(links)
+
+    def on_dims_table_selection_changed(self, markers: list[MarkerItem]):
+        if self._updating_dims_table:
+            return
+        self._updating_dims_table = True
+        try:
+            if not markers:
+                self.scene.clearSelection()
+                self.update_selected_aware_links()
+                return
+            self.set_editor_mode("select")
+            self.scene.clearSelection()
+            for m in markers:
+                if not m.isVisible():
+                    self.ensure_layer_visible(m.layer_id)
+                m.setSelected(True)
+            if len(markers) == 1:
+                self.view.centerOn(markers[0])
+            self.update_selected_aware_links()
+        finally:
+            self._updating_dims_table = False
+
+    def on_dims_table_spec_edited(self, marker: MarkerItem, raw_text: str):
+        old_s = marker.get_state()
+        new_s = copy.deepcopy(old_s)
+        cleaned = raw_text.strip()
+
+        if not cleaned:
+            new_s["dim_spec"] = ""
+            new_s["dim_spec_custom"] = False
+            new_s["dim_nominal"] = ""
+            new_s["dim_tol_upper"] = ""
+            new_s["dim_tol_lower"] = ""
+            new_s["dim_kind"] = "manual"
+        else:
+            parsed = parse_spec_input(cleaned)
+            if parsed is not None:
+                new_s["dim_spec"] = parsed["spec"]
+                new_s["dim_spec_custom"] = False
+                new_s["dim_kind"] = parsed["kind"]
+                new_s["dim_nominal"] = parsed["nominal"]
+                new_s["dim_tol_upper"] = parsed["tol_upper"]
+                new_s["dim_tol_lower"] = parsed["tol_lower"]
+            else:
+                # Nerozpoznaná / ručně psaná specifikace: ponechat text beze změny,
+                # podbarvit řádek jemně žlutě a neměnit Nom / Tol+ / Tol-.
+                new_s["dim_spec"] = cleaned
+                new_s["dim_spec_custom"] = True
+
+        if old_s.get("dim_source") in ("vector", "ocr", "hybrid"):
+            new_s["dim_source"] = "edited"
+
+        if old_s != new_s:
+            self.undo_stack.push(EditMarkersCommand(self, [(marker, old_s, new_s)]))
+        else:
+            # Překreslit zpět z krátkých kódů na Unicode symboly
+            self.refresh_dimensions_table()
+
+    def on_dims_table_field_edited(self, marker: MarkerItem, field: str, new_value: str):
+        old_s = marker.get_state()
+        new_s = copy.deepcopy(old_s)
+        new_s[field] = new_value
+        if field in ("dim_nominal", "dim_tol_upper", "dim_tol_lower"):
+            if new_s.get("dim_kind") == "gdt" and old_s.get("dim_spec"):
+                if field == "dim_tol_upper":
+                    new_s["dim_spec"] = update_gdt_spec_tolerance(str(old_s["dim_spec"]), new_value)
+                    new_s["dim_spec_custom"] = False
+            else:
+                new_s["dim_spec"] = compose_specification(
+                    str(new_s.get("dim_kind", "")),
+                    str(new_s.get("dim_nominal", "")),
+                    str(new_s.get("dim_tol_upper", "")),
+                    str(new_s.get("dim_tol_lower", "")),
+                    existing_spec=str(old_s.get("dim_spec", "")),
+                )
+                new_s["dim_spec_custom"] = False
+            if old_s.get("dim_source") in ("vector", "ocr", "hybrid"):
+                new_s["dim_source"] = "edited"
+        if old_s != new_s:
+            self.undo_stack.push(EditMarkersCommand(self, [(marker, old_s, new_s)]))
+
+    def on_dims_table_delete_requested(self, markers: list[MarkerItem]):
+        if markers:
+            self.undo_stack.push(DeleteMarkersCommand(self, markers))
 
     def sync_ui_from_selection(self):
         selected = self._selected_markers()
@@ -1396,19 +1721,18 @@ class MainWindow(QMainWindow):
             return
         self.set_editor_mode("select")
         self.scene.clearSelection()
-        for item in reversed(selected):
-            dup = MarkerItem(
-                text=item.text,
-                diameter=item.diameter,
-                angle=item.angle,
-                border_color=item.border_color.name(),
-                fill_color=item.fill_color.name(),
-                text_color=item.text_color.name(),
-                layer_id=item.layer_id,
-            )
-            dup.setPos(item.pos() + QPointF(16.0, 16.0))
-            self.undo_stack.push(AddMarkerCommand(self, dup))
-            dup.setSelected(True)
+        self.undo_stack.beginMacro(self.tr("cmd.duplicate_markers", count=len(selected)))
+        try:
+            for item in reversed(selected):
+                dup = MarkerItem()
+                st = item.get_state()
+                st["x"] = float(st["x"]) + 16.0
+                st["y"] = float(st["y"]) + 16.0
+                dup.apply_state(st)
+                self.undo_stack.push(AddMarkerCommand(self, dup))
+                dup.setSelected(True)
+        finally:
+            self.undo_stack.endMacro()
 
     def align_selected_markers(self, direction: str):
         selected = self._selected_markers()
@@ -1489,6 +1813,13 @@ class MainWindow(QMainWindow):
 
     # --- Vkládání a klávesové zkratky ---
 
+    def _zone_for_scene_point(self, x: float, y: float, w: float | None = None, h: float | None = None) -> str:
+        bw = float(self.bg_pixmap.width()) if w is None else float(w)
+        bh = float(self.bg_pixmap.height()) if h is None else float(h)
+        if bw <= 0.0 or bh <= 0.0:
+            return ""
+        return compute_iso_zone(x / bw, y / bh)
+
     def on_canvas_place_clicked(self, scene_pos: QPointF):
         if self.scene.selectedItems():
             self.scene.clearSelection()
@@ -1507,6 +1838,26 @@ class MainWindow(QMainWindow):
             layer_id=self.active_layer_id,
         )
         marker.setPos(scene_pos)
+
+        matched: DetectedDimension | None = None
+        if self.view.mode == "place_aware":
+            matched = self._aware_matched
+            if matched is None and self.debug_overlay.detections():
+                matched, _ = find_aware_detection(
+                    scene_pos.x(),
+                    scene_pos.y(),
+                    self.cur_angle,
+                    self.cur_diameter,
+                    self.debug_overlay.detections(),
+                )
+
+        if matched is not None:
+            marker.apply_detected_dimension(matched)
+        else:
+            marker.dim_kind = "manual"
+            marker.dim_source = "manual"
+            marker.dim_zone = self._zone_for_scene_point(scene_pos.x(), scene_pos.y())
+
         self.undo_stack.push(AddMarkerCommand(self, marker))
 
         if self.auto_num_cb.isChecked():
@@ -1522,20 +1873,24 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, event):
         focus_w = QApplication.focusWidget()
-        in_text_input = isinstance(focus_w, (QLineEdit, QSpinBox))
+        editing_table = (
+            hasattr(self, "dims_table")
+            and self.dims_table.table.state() == QAbstractItemView.State.EditingState
+        )
+        in_text_input = isinstance(focus_w, (QLineEdit, QSpinBox, QComboBox)) or editing_table
 
         if not in_text_input:
             key = event.key()
             mods = event.modifiers()
 
-            if key == Qt.Key.Key_P and not mods:
-                self.set_editor_mode("place")
+            if key == Qt.Key.Key_C and not mods:
+                self.start_crop_mode()
                 return
             if key == Qt.Key.Key_V and not mods:
                 self.set_editor_mode("select")
                 return
-            if key == Qt.Key.Key_C and not mods:
-                self.start_crop_mode()
+            if key == Qt.Key.Key_B and not mods:
+                self.activate_or_toggle_place_mode()
                 return
             if key == Qt.Key.Key_D and not mods:
                 self.act_debug_detect.toggle()
@@ -1635,7 +1990,6 @@ class MainWindow(QMainWindow):
             )
             self.undo_stack.push(cmd)
             self.fit_to_view()
-            self.run_dimension_detection()
             self.statusBar().showMessage(
                 self.tr(
                     "status.bg_replaced",
@@ -1687,6 +2041,9 @@ class MainWindow(QMainWindow):
             new_s["x"] = old_s["x"] * sx
             new_s["y"] = old_s["y"] * sy
             new_s["diameter"] = max(14.0, old_s["diameter"] * dia_scale)
+            if old_s.get("dim_rect") is not None:
+                rx, ry, rw, rh = old_s["dim_rect"]
+                new_s["dim_rect"] = [rx * sx, ry * sy, rw * sx, rh * sy]
             marker_changes.append((m, old_s, new_s))
 
         self.cur_diameter = max(14, int(round(self.cur_diameter * dia_scale)))
@@ -1703,7 +2060,6 @@ class MainWindow(QMainWindow):
         )
         self.undo_stack.push(cmd)
         self.fit_to_view()
-        self.run_dimension_detection()
         self.statusBar().showMessage(
             self.tr(
                 "status.bg_replaced",
@@ -1754,6 +2110,8 @@ class MainWindow(QMainWindow):
         }
 
         marker_changes = []
+        new_w = float(new_pixmap.width())
+        new_h = float(new_pixmap.height())
         for m in self._all_markers():
             old_s = m.get_state()
             new_s = copy.deepcopy(old_s)
@@ -1766,6 +2124,20 @@ class MainWindow(QMainWindow):
                 new_s["x"], new_s["y"] = w - x, h - y
             if old_s["angle"] is not None:
                 new_s["angle"] = (old_s["angle"] + delta_deg) % 360
+            if old_s.get("dim_rect") is not None:
+                rx, ry, rw, rh = old_s["dim_rect"]
+                if delta_deg == 90:
+                    new_s["dim_rect"] = [h - (ry + rh), rx, rh, rw]
+                elif delta_deg == 270:
+                    new_s["dim_rect"] = [ry, w - (rx + rw), rh, rw]
+                elif delta_deg == 180:
+                    new_s["dim_rect"] = [w - (rx + rw), h - (ry + rh), rw, rh]
+            if new_w > 0.0 and new_h > 0.0:
+                if new_s.get("dim_rect") is not None:
+                    rrx, rry, rrw, rrh = new_s["dim_rect"]
+                    new_s["dim_zone"] = compute_iso_zone((rrx + rrw * 0.5) / new_w, (rry + rrh * 0.5) / new_h)
+                else:
+                    new_s["dim_zone"] = compute_iso_zone(new_s["x"] / new_w, new_s["y"] / new_h)
             marker_changes.append((m, old_s, new_s))
 
         cmd = TransformBackgroundCommand(
@@ -1773,7 +2145,6 @@ class MainWindow(QMainWindow):
         )
         self.undo_stack.push(cmd)
         self.fit_to_view()
-        self.run_dimension_detection()
 
     def commit_crop(self, crop_rect_f: QRectF):
         if self.bg_pixmap.isNull():
@@ -1826,6 +2197,15 @@ class MainWindow(QMainWindow):
                 new_s = copy.deepcopy(old_s)
                 new_s["x"] = nx
                 new_s["y"] = ny
+                if old_s.get("dim_rect") is not None:
+                    rx, ry, rw, rh = old_s["dim_rect"]
+                    new_s["dim_rect"] = [rx - float(rect.x()), ry - float(rect.y()), rw, rh]
+                    new_s["dim_zone"] = compute_iso_zone(
+                        (new_s["dim_rect"][0] + rw * 0.5) / float(rect.width()),
+                        (new_s["dim_rect"][1] + rh * 0.5) / float(rect.height()),
+                    )
+                else:
+                    new_s["dim_zone"] = compute_iso_zone(nx / float(rect.width()), ny / float(rect.height()))
                 marker_changes.append((m, old_s, new_s))
             else:
                 removed_markers.append(m)
@@ -1836,7 +2216,6 @@ class MainWindow(QMainWindow):
         )
         self.undo_stack.push(cmd)
         self.fit_to_view()
-        self.run_dimension_detection()
 
     def change_background_dpi(self):
         if self.bg_pixmap.isNull():
@@ -1901,6 +2280,9 @@ class MainWindow(QMainWindow):
             new_s["y"] = old_s["y"] * ratio
             if scale_diameter:
                 new_s["diameter"] = max(14.0, old_s["diameter"] * ratio)
+            if old_s.get("dim_rect") is not None:
+                rx, ry, rw, rh = old_s["dim_rect"]
+                new_s["dim_rect"] = [rx * ratio, ry * ratio, rw * ratio, rh * ratio]
             marker_changes.append((m, old_s, new_s))
 
         if scale_diameter:
@@ -1912,7 +2294,6 @@ class MainWindow(QMainWindow):
             self, self.tr("cmd.change_dpi", dpi=new_dpi), old_bg, new_bg, marker_changes, []
         )
         self.undo_stack.push(cmd)
-        self.run_dimension_detection()
 
     # --- Správa vrstev a stromu značek ---
 
@@ -2098,9 +2479,11 @@ class MainWindow(QMainWindow):
                         self.tr("dlg.rename_layer.label"),
                         text=layer["name"],
                     )
-                    if ok and new_name.strip():
-                        layer["name"] = new_name.strip()
-                        self.refresh_layer_tree()
+                    cleaned = new_name.strip()
+                    if ok and cleaned and cleaned != layer["name"]:
+                        self.undo_stack.push(
+                            RenameLayerCommand(self, layer["id"], layer["name"], cleaned)
+                        )
                     break
         elif kind == "marker":
             self.quick_edit_marker_text(payload)
@@ -2127,11 +2510,8 @@ class MainWindow(QMainWindow):
             text=self.tr("layer.default_name", n=idx),
         )
         if ok and name.strip():
-            new_id = str(uuid.uuid4())
-            self.layers.append({"id": new_id, "name": name.strip(), "visible": True})
-            self.active_layer_id = new_id
-            self._expanded_layer_ids.add(new_id)
-            self.refresh_layer_tree()
+            new_layer = {"id": str(uuid.uuid4()), "name": name.strip(), "visible": True}
+            self.undo_stack.push(AddLayerCommand(self, new_layer, self.active_layer_id))
 
     def delete_active_layer(self):
         if len(self.layers) <= 1:
@@ -2140,6 +2520,16 @@ class MainWindow(QMainWindow):
             )
             return
         target_id = self.active_layer_id
+        target_idx = -1
+        target_layer = None
+        for idx, layer in enumerate(self.layers):
+            if layer["id"] == target_id:
+                target_idx = idx
+                target_layer = layer
+                break
+        if target_layer is None:
+            return
+
         markers_in_layer = [m for m in self._all_markers() if m.layer_id == target_id]
         if markers_in_layer:
             ans = QMessageBox.question(
@@ -2149,14 +2539,16 @@ class MainWindow(QMainWindow):
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
-            for m in markers_in_layer:
-                self.scene.removeItem(m)
-            self.undo_stack.clear()
 
-        self.layers = [l for l in self.layers if l["id"] != target_id]
-        self._expanded_layer_ids.discard(target_id)
-        self.active_layer_id = self.layers[-1]["id"]
-        self.refresh_layer_tree()
+        self.undo_stack.push(
+            DeleteLayerCommand(
+                self,
+                target_idx,
+                target_layer,
+                markers_in_layer,
+                target_id in self._expanded_layer_ids,
+            )
+        )
 
     def show_all_layers(self):
         self.bg_visible = True
@@ -2203,7 +2595,7 @@ class MainWindow(QMainWindow):
             return
 
         if self.view.mode == "crop":
-            self.set_editor_mode("place")
+            self.set_editor_mode(self._last_place_mode)
 
         for m in self._all_markers():
             self.scene.removeItem(m)
@@ -2213,6 +2605,9 @@ class MainWindow(QMainWindow):
 
         self._detect_generation += 1
         self.debug_overlay.set_detections([])
+        self._clear_aware_preview()
+        self.aware_overlay.set_selected_links([])
+        self.aware_overlay.set_background_pixmap(QPixmap())
 
         self.bg_pixmap = QPixmap()
         self.bg_item.setPixmap(QPixmap())
@@ -2240,8 +2635,9 @@ class MainWindow(QMainWindow):
         self.view.zoomChanged.emit(1.0)
         self.bg_info_label.setText(f" {self.tr('tb.no_bg')} ")
         self.refresh_layer_tree()
+        self.refresh_dimensions_table()
         self._sync_ghost()
-        self.set_editor_mode("place")
+        self.set_editor_mode(self._last_place_mode)
         self._update_window_title()
         self.statusBar().showMessage(self.tr("status.new_proj"))
 
@@ -2307,6 +2703,7 @@ class MainWindow(QMainWindow):
         self.bg_pixmap = pixmap
         self.bg_item.setPixmap(pixmap)
         self.bg_item.setVisible(self.bg_visible)
+        self.aware_overlay.set_background_pixmap(pixmap)
         rect = QRectF(0.0, 0.0, float(pixmap.width()), float(pixmap.height()))
         self.scene.setSceneRect(rect)
         self.bg_info_label.setText(f" {pixmap.width()} × {pixmap.height()} px ({self.bg_dpi} DPI) ")
@@ -2352,8 +2749,11 @@ class MainWindow(QMainWindow):
         self.current_project_path = None
         self.bg_visible = True
 
+        self._clear_aware_preview()
         self._set_background_pixmap(loaded["pixmap"], fit=True)
         self.refresh_layer_tree()
+        self.refresh_dimensions_table()
+        self.update_selected_aware_links()
         self._sync_ghost()
         self._update_window_title()
         self.run_dimension_detection()
@@ -2524,9 +2924,12 @@ class MainWindow(QMainWindow):
 
             self.current_project_path = path
             self._add_recent_file(path)
+            self._clear_aware_preview()
             self._set_background_pixmap(pixmap, fit=True)
             self._apply_layer_visibility()
             self.refresh_layer_tree()
+            self.refresh_dimensions_table()
+            self.update_selected_aware_links()
             self._sync_ghost()
             self._update_window_title()
             self.run_dimension_detection()
@@ -2544,9 +2947,78 @@ class MainWindow(QMainWindow):
             self.view.ghost_item,
             self.view.crop_item,
             self.debug_overlay,
+            self.aware_overlay,
         )
         QApplication.clipboard().setImage(image)
         self.statusBar().showMessage(self.tr("status.clip_copied"))
+
+    def export_dimensions_list(self):
+        markers = sorted(self._all_markers(), key=lambda m: natural_sort_key(m.text))
+        if not markers:
+            QMessageBox.warning(
+                self,
+                self.tr("dlg.export_dims.title"),
+                self.tr("msg.warn.no_dims_export"),
+            )
+            return
+
+        default_name = f"{self.source_stem}_BALLOONS.xlsx"
+        default_path = str(Path(self.source_dir) / default_name) if self.source_dir else default_name
+
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            self.tr("dlg.export_dims.title"),
+            default_path,
+            self.tr("dlg.export_dims.filter"),
+        )
+        if not path:
+            return
+
+        ext = Path(path).suffix.lower()
+        if not ext:
+            if "CSV" in selected_filter:
+                path += ".csv"
+            else:
+                path += ".xlsx"
+            ext = Path(path).suffix.lower()
+
+        layer_names = {l["id"]: l["name"] for l in self.layers}
+        rows = []
+        for m in markers:
+            rows.append(
+                {
+                    "balloon": m.text,
+                    "spec": m.effective_spec(),
+                    "is_custom": bool(m.dim_spec_custom),
+                    "nominal": m.dim_nominal,
+                    "tol_upper": m.dim_tol_upper,
+                    "tol_lower": m.dim_tol_lower,
+                    "zone": m.dim_zone,
+                    "kind": m.dim_kind or "manual",
+                    "source": m.dim_source or "manual",
+                    "confidence": round(float(m.dim_confidence), 4),
+                    "x": round(float(m.pos().x()), 2),
+                    "y": round(float(m.pos().y()), 2),
+                    "layer": layer_names.get(m.layer_id, ""),
+                    "raw_text": m.dim_raw_text,
+                    "rect": list(m.dim_rect) if m.dim_rect is not None else None,
+                }
+            )
+
+        try:
+            if ext == ".csv":
+                export_dimensions_csv(path, rows)
+            else:
+                export_dimensions_xlsx(path, rows)
+            self.statusBar().showMessage(
+                self.tr("status.dims_exported", count=len(rows), path=path)
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                self.tr("err.export_dims.title"),
+                self.tr("err.export_dims.msg", err=exc),
+            )
 
     def export_document(self):
         if self.bg_pixmap.isNull():
@@ -2587,6 +3059,7 @@ class MainWindow(QMainWindow):
                 self.view.ghost_item,
                 self.view.crop_item,
                 self.debug_overlay,
+                self.aware_overlay,
             )
             self.statusBar().showMessage(self.tr("status.export_done", path=path))
         except Exception as exc:
