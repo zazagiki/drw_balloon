@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 
 APP_NAME = "DRW Ballooning"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_REPO_URL = "https://github.com/zazagiki/drw_balloon"
 APP_RELEASES_URL = f"{APP_REPO_URL}/releases"
 APP_RELEASES_API_URL = "https://api.github.com/repos/zazagiki/drw_balloon/releases?per_page=10"
