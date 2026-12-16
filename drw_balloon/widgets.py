@@ -1,9 +1,12 @@
 import html
+import math
+import time
 
-from PySide6.QtCore import QEvent, QThread, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -14,6 +17,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QStyledItemDelegate,
@@ -37,10 +41,33 @@ from .dimension_detector import spec_needs_symbol_font, spec_to_shortcodes
 from .locales import LocaleManager
 
 DIMENSION_KINDS = ("dimension", "gdt", "thread", "surface", "chamfer", "manual")
+MIN_LINE_WIDTH_PRESETS_MM: tuple[float, ...] = (0.0, 0.18, 0.25, 0.35, 0.50)
+
+
+def _populate_min_line_width_combo(combo: QComboBox, loc: LocaleManager, selected_mm: float):
+    combo.clear()
+    best_idx = 0
+    best_diff = 1e9
+    for idx, val in enumerate(MIN_LINE_WIDTH_PRESETS_MM):
+        label = loc.tr("dlg.import.min_lw_off") if val <= 0.0 else f"{val:.2f} mm"
+        combo.addItem(label, val)
+        diff = abs(val - selected_mm)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = idx
+    combo.setCurrentIndex(best_idx)
+    combo.setToolTip(loc.tr("dlg.import.min_lw_tip"))
 
 
 class PageImportDialog(QDialog):
-    def __init__(self, loc: LocaleManager, total_pages: int, is_pdf: bool, parent=None):
+    def __init__(
+        self,
+        loc: LocaleManager,
+        total_pages: int,
+        is_pdf: bool,
+        default_min_line_width_mm: float = 0.0,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(loc.tr("dlg.import.title"))
         layout = QFormLayout(self)
@@ -51,12 +78,17 @@ class PageImportDialog(QDialog):
         layout.addRow(loc.tr("dlg.import.page", total=total_pages), self.page_spin)
 
         self.dpi_combo = None
+        self.min_lw_combo = None
         if is_pdf:
             self.dpi_combo = QComboBox()
             for dpi in [100, 150, 200, 300, 400]:
                 self.dpi_combo.addItem(f"{dpi} DPI", dpi)
-            self.dpi_combo.setCurrentIndex(1)  # Výchozí 150 DPI
+            self.dpi_combo.setCurrentIndex(3)  # Výchozí 300 DPI
             layout.addRow(loc.tr("dlg.import.dpi"), self.dpi_combo)
+
+            self.min_lw_combo = QComboBox()
+            _populate_min_line_width_combo(self.min_lw_combo, loc, float(default_min_line_width_mm))
+            layout.addRow(loc.tr("dlg.import.min_lw"), self.min_lw_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -67,11 +99,23 @@ class PageImportDialog(QDialog):
         return self.page_spin.value() - 1
 
     def selected_dpi(self) -> int:
-        return self.dpi_combo.currentData() if self.dpi_combo else 150
+        return self.dpi_combo.currentData() if self.dpi_combo else 300
+
+    def selected_min_line_width_mm(self) -> float:
+        return float(self.min_lw_combo.currentData()) if self.min_lw_combo is not None else 0.0
 
 
 class ChangeDpiDialog(QDialog):
-    def __init__(self, loc: LocaleManager, current_w: int, current_h: int, current_dpi: int, is_pdf: bool, parent=None):
+    def __init__(
+        self,
+        loc: LocaleManager,
+        current_w: int,
+        current_h: int,
+        current_dpi: int,
+        is_pdf: bool,
+        current_min_line_width_mm: float = 0.0,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(loc.tr("dlg.dpi.title"))
         self.current_w = current_w
@@ -97,12 +141,21 @@ class ChangeDpiDialog(QDialog):
         self.scale_markers_cb.setChecked(True)
         layout.addRow(self.scale_markers_cb)
 
+        self.min_lw_combo = None
+        if is_pdf:
+            self.min_lw_combo = QComboBox()
+            _populate_min_line_width_combo(self.min_lw_combo, loc, float(current_min_line_width_mm))
+            layout.addRow(loc.tr("dlg.import.min_lw"), self.min_lw_combo)
+
         self.dpi_spin.valueChanged.connect(self._update_preview)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+
+    def selected_min_line_width_mm(self) -> float:
+        return float(self.min_lw_combo.currentData()) if self.min_lw_combo is not None else 0.0
 
     def _update_preview(self, new_dpi: int):
         ratio = new_dpi / float(self.current_dpi)
@@ -803,3 +856,169 @@ class AboutDialog(QDialog):
             worker.finished.connect(worker.deleteLater)
             self._update_worker = None
         super().done(result)
+
+
+class BackgroundTaskWorker(QThread):
+    """Obecné pracovní vlákno pro blokující operace (načtení PDF/obrázku, změna DPI, .bproj)."""
+
+    stageChanged = Signal(str, float, float, float)  # (stage_key, start_pct, ceiling_pct, est_seconds)
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, task_fn, parent=None):
+        super().__init__(parent)
+        self._task_fn = task_fn
+
+    def run(self):
+        try:
+            res = self._task_fn(self._emit_stage)
+            self.succeeded.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+    def _emit_stage(self, stage_key: str, start_pct: float, ceiling_pct: float, est_seconds: float):
+        self.stageChanged.emit(stage_key, float(start_pct), float(ceiling_pct), float(est_seconds))
+
+
+class BusyProgressDialog(QDialog):
+    """
+    Bezrámečkový (frameless) obdélníkový ukazatel postupu uzamčený uprostřed nad hlavním oknem.
+    Plynule interpoluje procenta podle skutečných fází a odhadovaného času operace.
+    """
+
+    def __init__(self, title_text: str, parent: QWidget | None = None):
+        super().__init__(
+            parent,
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint,
+        )
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setFixedWidth(360)
+        self._allow_close = False
+
+        # Stav plynulé časové interpolace v rámci aktuální fáze
+        self._current_pct: float = 0.0
+        self._stage_start_pct: float = 0.0
+        self._stage_ceiling_pct: float = 15.0
+        self._stage_est_s: float = 0.5
+        self._stage_t0: float = time.monotonic()
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self._card = QFrame(self)
+        self._card.setObjectName("BusyProgressCard")
+        self._card.setFrameShape(QFrame.Shape.Box)
+        self._card.setFrameShadow(QFrame.Shadow.Plain)
+        self._apply_card_palette()
+
+        card_lay = QVBoxLayout(self._card)
+        card_lay.setContentsMargins(20, 16, 20, 16)
+        card_lay.setSpacing(8)
+
+        self.title_label = QLabel(title_text)
+        tfont = QFont(self.title_label.font())
+        tfont.setBold(True)
+        self.title_label.setFont(tfont)
+        card_lay.addWidget(self.title_label)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setFormat("%p %")
+        self.progress_bar.setFixedHeight(20)
+        card_lay.addWidget(self.progress_bar)
+
+        self.detail_label = QLabel("")
+        dfont = QFont(self.detail_label.font())
+        if dfont.pointSize() > 1:
+            dfont.setPointSize(max(8, dfont.pointSize() - 1))
+        self.detail_label.setFont(dfont)
+        self.detail_label.setEnabled(False)
+        card_lay.addWidget(self.detail_label)
+
+        outer.addWidget(self._card)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._tick_progress)
+        self._timer.start()
+
+        if parent is not None:
+            parent.installEventFilter(self)
+
+    def _apply_card_palette(self):
+        pal = QApplication.palette()
+        bg = pal.color(QPalette.ColorRole.Window)
+        is_dark = bg.lightness() < 128
+        border_col = "#5A5F66" if is_dark else "#B8BEC6"
+        card_bg = bg.lighter(112).name() if is_dark else "#FFFFFF"
+        self._card.setStyleSheet(
+            f"QFrame#BusyProgressCard {{ background-color: {card_bg}; border: 1px solid {border_col}; }}"
+        )
+
+    def center_over_parent(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        self.adjustSize()
+        pg = parent.frameGeometry()
+        cx = pg.x() + (pg.width() - self.width()) // 2
+        cy = pg.y() + (pg.height() - self.height()) // 2
+        self.move(cx, cy)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.center_over_parent()
+
+    def eventFilter(self, obj, event):
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+            self.center_over_parent()
+        return super().eventFilter(obj, event)
+
+    def set_stage(self, detail_text: str, start_pct: float, ceiling_pct: float, est_seconds: float):
+        if detail_text:
+            self.detail_label.setText(detail_text)
+        # Procenta nikdy neskáčou zpět
+        self._stage_start_pct = max(self._current_pct, min(99.0, float(start_pct)))
+        self._stage_ceiling_pct = max(self._stage_start_pct, min(99.0, float(ceiling_pct)))
+        self._stage_est_s = max(0.05, float(est_seconds))
+        self._stage_t0 = time.monotonic()
+        self._current_pct = self._stage_start_pct
+        self.progress_bar.setValue(int(round(self._current_pct)))
+
+    def _tick_progress(self):
+        elapsed = max(0.0, time.monotonic() - self._stage_t0)
+        span = self._stage_ceiling_pct - self._stage_start_pct
+        if span <= 0.0:
+            return
+        # Plynulá exponenciální časová křivka (dosáhne ~89 % rozsahu fáze za est_seconds a plynule zpomalí)
+        frac = 1.0 - math.exp(-2.2 * elapsed / self._stage_est_s)
+        target = self._stage_start_pct + span * frac
+        if target > self._current_pct:
+            self._current_pct = target
+            self.progress_bar.setValue(min(99, int(round(self._current_pct))))
+
+    def finish_and_close(self):
+        self._timer.stop()
+        self._current_pct = 100.0
+        self.progress_bar.setValue(100)
+        self._allow_close = True
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.removeEventFilter(self)
+        self.accept()
+
+    def reject(self):
+        if self._allow_close:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self._allow_close:
+            self._timer.stop()
+            parent = self.parentWidget()
+            if parent is not None:
+                parent.removeEventFilter(self)
+            event.accept()
+        else:
+            event.ignore()

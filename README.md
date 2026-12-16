@@ -77,7 +77,7 @@
 ## Getting Started
 
 ### Windows Portable Build (No Python Required)
-Download the latest **`DRW_Ballooning_v1.1.0_win64.zip`** from [**GitHub Releases**](https://github.com/zazagiki/drw_balloon/releases), extract it anywhere, and run **`DRW_Ballooning\DRW_Ballooning.exe`**.
+Download the latest **`DRW_Ballooning_v1.2.0_win64.zip`** from [**GitHub Releases**](https://github.com/zazagiki/drw_balloon/releases), extract it anywhere, and run **`DRW_Ballooning\DRW_Ballooning.exe`**.
 
 ### Run from Source
 ```bash
@@ -127,8 +127,8 @@ python tools/map_gdt_fonts.py
 python tools/train_gdt_cnn.py
 
 # Build a portable Windows --onedir release inside an isolated .venv-release
-python packaging/build_release.py --clean-venv --version v1.1.0
+python packaging/build_release.py --clean-venv --version v1.2.0
 
 # Optional: build a single-file EXE instead
-python packaging/build_release.py --clean-venv --onefile --version v1.1.0
+python packaging/build_release.py --clean-venv --onefile --version v1.2.0
 ```

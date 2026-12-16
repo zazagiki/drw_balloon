@@ -2,11 +2,23 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem
 
 from .dimension_detector import (
     DetectedDimension,
+    RawOcrBox,
     compose_specification,
     extract_gdt_tolerance_value,
 )
@@ -109,7 +121,7 @@ class MarkerItem(QGraphicsItem):
                 tu, tl = f"+{mag}", f"-{mag}"
             self.dim_tol_upper = tu
             self.dim_tol_lower = tl
-            self.dim_spec = compose_specification(det.kind, det.nominal, tu, tl)
+            self.dim_spec = det.spec or compose_specification(det.kind, det.nominal, tu, tl)
         self.dim_spec_custom = False
         self.dim_zone = det.zone
         self.dim_source = det.source
@@ -244,12 +256,18 @@ class GhostPreviewItem(QGraphicsItem):
         self.border_color = QColor("#E51C23")
         self.fill_color = QColor("#FFFFFF")
         self.text_color = QColor("#000000")
+        self.disabled_gray: bool = False
         self.setZValue(1000.0)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self._bounds = QRectF()
         self.sync_props(self.text, self.diameter, self.angle, self.border_color, self.fill_color, self.text_color)
 
-    def sync_props(self, text, diameter, angle, border_color, fill_color, text_color):
+    @staticmethod
+    def _to_grayscale(color: QColor) -> QColor:
+        lum = int(round(0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()))
+        return QColor(lum, lum, lum, color.alpha())
+
+    def sync_props(self, text, diameter, angle, border_color, fill_color, text_color, disabled_gray: bool = False):
         self.prepareGeometryChange()
         self.text = text
         self.diameter = float(diameter)
@@ -257,6 +275,7 @@ class GhostPreviewItem(QGraphicsItem):
         self.border_color = QColor(border_color)
         self.fill_color = QColor(fill_color)
         self.text_color = QColor(text_color)
+        self.disabled_gray = bool(disabled_gray)
         outer_path, _, _ = build_marker_geometry(self.diameter, self.angle)
         self._bounds = outer_path.boundingRect().adjusted(-4.0, -4.0, 4.0, 4.0)
         self.update()
@@ -265,15 +284,25 @@ class GhostPreviewItem(QGraphicsItem):
         return self._bounds
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget=None):
+        if self.disabled_gray:
+            border_c = self._to_grayscale(self.border_color)
+            fill_c = self._to_grayscale(self.fill_color)
+            text_c = self._to_grayscale(self.text_color)
+            opacity = 0.32
+        else:
+            border_c = self.border_color
+            fill_c = self.fill_color
+            text_c = self.text_color
+            opacity = 0.6
         paint_marker(
             painter,
             self.diameter,
             self.angle,
             self.text,
-            self.border_color,
-            self.fill_color,
-            self.text_color,
-            opacity=0.6,
+            border_c,
+            fill_c,
+            text_c,
+            opacity=opacity,
         )
 
 
@@ -495,7 +524,16 @@ class AwareTargetOverlayItem(QGraphicsItem):
             patch = self._get_tinted_text_patch(self._matched.rect, "#16A34A")
             if patch is not None:
                 target_rect, pm = patch
-                painter.drawPixmap(target_rect.topLeft(), pm)
+                if self._matched.quad and len(self._matched.quad) >= 3:
+                    painter.save()
+                    clip_path = QPainterPath()
+                    clip_path.addPolygon(QPolygonF([QPointF(px, py) for px, py in self._matched.quad]))
+                    clip_path.closeSubpath()
+                    painter.setClipPath(clip_path)
+                    painter.drawPixmap(target_rect.topLeft(), pm)
+                    painter.restore()
+                else:
+                    painter.drawPixmap(target_rect.topLeft(), pm)
 
         painter.restore()
 
@@ -607,11 +645,18 @@ class DebugDetectionsOverlayItem(QGraphicsItem):
         for det in self._detections:
             x, y, w, h = det.rect
             r = QRectF(x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad)
-            if r.contains(pos):
-                area = w * h
-                if area < best_area:
-                    best_area = area
-                    best = det
+            if not r.contains(pos):
+                continue
+            if det.quad and len(det.quad) >= 3:
+                poly = QPolygonF([QPointF(px, py) for px, py in det.quad])
+                if not poly.containsPoint(pos, Qt.FillRule.OddEvenFill):
+                    # Malá tolerance okolo hran otočeného polygonu
+                    if not poly.boundingRect().adjusted(-pad, -pad, pad, pad).contains(pos):
+                        continue
+            area = w * h
+            if area < best_area:
+                best_area = area
+                best = det
         return best
 
     def detections(self) -> list[DetectedDimension]:
@@ -641,7 +686,10 @@ class DebugDetectionsOverlayItem(QGraphicsItem):
         pen.setCosmetic(True)
         painter.setPen(pen)
         painter.setBrush(QBrush(fill_c))
-        painter.drawRect(box)
+        if det.quad and len(det.quad) >= 3:
+            painter.drawPolygon(QPolygonF([QPointF(px, py) for px, py in det.quad]))
+        else:
+            painter.drawRect(box)
 
         if det.tol_upper or det.tol_lower:
             tol_part = f" [{det.tol_upper} / {det.tol_lower}]" if det.tol_lower else f" [{det.tol_upper}]"
@@ -649,10 +697,11 @@ class DebugDetectionsOverlayItem(QGraphicsItem):
             tol_part = ""
 
         conf_pct = f" {det.confidence * 100:.0f}%"
+        label_main = det.spec if det.spec else f"{det.nominal}{tol_part}"
         if is_hovered:
-            tag = f"{det.nominal}{tol_part} ({det.zone}) | {det.source.upper()}{conf_pct}"
+            tag = f"{label_main} ({det.zone}) | {det.source.upper()}{conf_pct}"
         else:
-            tag = f"{det.nominal}{tol_part} ({det.zone}){conf_pct}"
+            tag = f"{label_main} ({det.zone}){conf_pct}"
 
         pad_x = 4.0 * inv_lod
         pad_y = 1.5 * inv_lod
@@ -696,5 +745,123 @@ class DebugDetectionsOverlayItem(QGraphicsItem):
 
         if hovered_det is not None:
             self._paint_single(painter, hovered_det, inv_lod, fm, is_hovered=True)
+
+        painter.restore()
+
+
+class RawOcrDebugOverlayItem(QGraphicsItem):
+    """
+    Tajná debug vrstva (Ctrl+D) vykreslující VŠECHNY surové OCR boxy ze všech průchodů
+    (0°, 90°, +45°, -45°) včetně jejich přesného textu, jistoty (%) a stavu (kept/replaced/bp/low).
+    """
+
+    _PASS_COLORS: dict[str, tuple[QColor, QColor]] = {
+        "0°": (QColor("#C026D3"), QColor(192, 38, 211, 26)),
+        "90°": (QColor("#0284C7"), QColor(2, 132, 199, 26)),
+        "+45°": (QColor("#059669"), QColor(5, 150, 105, 28)),
+        "-45°": (QColor("#D97706"), QColor(217, 119, 6, 28)),
+    }
+    _DROPPED_COLOR = (QColor("#94A3B8"), QColor(148, 163, 184, 16))
+    _VECTOR_COLOR = (QColor("#64748B"), QColor(100, 116, 139, 18))
+    _STATUS_SHORT: dict[str, str] = {
+        "replaced": "repl",
+        "boilerplate": "bp",
+        "low_conf": "low",
+        "vector": "vec",
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._boxes: list[RawOcrBox] = []
+        self._bounds = QRectF()
+        self.setZValue(980.0)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def set_boxes(self, boxes: list[RawOcrBox]):
+        self.prepareGeometryChange()
+        self._boxes = list(boxes)
+        if not self._boxes:
+            self._bounds = QRectF()
+        else:
+            x0 = min(b.rect[0] for b in self._boxes) - 80.0
+            y0 = min(b.rect[1] for b in self._boxes) - 80.0
+            x1 = max(b.rect[0] + b.rect[2] for b in self._boxes) + 240.0
+            y1 = max(b.rect[1] + b.rect[3] for b in self._boxes) + 80.0
+            self._bounds = QRectF(x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0))
+        self.update()
+
+    def box_count(self) -> int:
+        return len(self._boxes)
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget=None):
+        if not self._boxes:
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        inv_lod = 1.0 / max(lod, 0.15)
+
+        font = QFont("Consolas", 7)
+        font.setBold(True)
+        font.setPointSizeF(7.5 * inv_lod)
+        painter.setFont(font)
+        fm = QFontMetricsF(font)
+
+        # Nejprve vyřazené boxy (přerušovaně a tlumeně), potom ponechané (plně navrchu)
+        ordered = [b for b in self._boxes if b.status != "kept"] + [
+            b for b in self._boxes if b.status == "kept"
+        ]
+        for b in ordered:
+            is_kept = b.status == "kept"
+            if is_kept:
+                stroke_c, fill_c = self._PASS_COLORS.get(
+                    b.pass_label, (QColor("#C026D3"), QColor(192, 38, 211, 24))
+                )
+            elif b.status == "vector":
+                stroke_c, fill_c = self._VECTOR_COLOR
+            else:
+                stroke_c, fill_c = self._DROPPED_COLOR
+            pen_style = Qt.PenStyle.SolidLine if is_kept else Qt.PenStyle.DashLine
+            pen_w = (1.5 if is_kept else 1.0) * inv_lod
+            painter.setPen(QPen(stroke_c, pen_w, pen_style))
+            painter.setBrush(QBrush(fill_c))
+
+            if len(b.quad) >= 3:
+                poly = QPolygonF([QPointF(px, py) for px, py in b.quad])
+                painter.drawPolygon(poly)
+            else:
+                rx, ry, rw, rh = b.rect
+                painter.drawRect(QRectF(rx, ry, rw, rh))
+
+            pct = int(round(b.confidence * 100.0))
+            st_tag = self._STATUS_SHORT.get(b.status, "")
+            suffix = f"{b.pass_label}·{st_tag}" if st_tag else b.pass_label
+            label = f"{b.raw_text} ({pct}% {suffix})"
+
+            pad_x = 3.5 * inv_lod
+            pad_y = 1.2 * inv_lod
+            tw = fm.horizontalAdvance(label) + 2.0 * pad_x
+            th = fm.height() + 2.0 * pad_y
+            rx, ry, _, rh = b.rect
+            tag_y = ry - th - 1.0 * inv_lod if is_kept else ry + rh + 1.0 * inv_lod
+            if tag_y < 0.0:
+                tag_y = ry + rh + 1.0 * inv_lod
+            tag_rect = QRectF(rx, tag_y, tw, th)
+
+            pill_bg = QColor(stroke_c)
+            if not is_kept:
+                pill_bg.setAlpha(185)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(pill_bg))
+            painter.drawRoundedRect(tag_rect, 2.0 * inv_lod, 2.0 * inv_lod)
+
+            painter.setPen(QPen(QColor("#FFFFFF")))
+            painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, label)
 
         painter.restore()

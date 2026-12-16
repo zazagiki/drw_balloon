@@ -11,9 +11,997 @@
           "class": "non_gdt"
         },
         {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "straightness",
+          "verified": true
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero",
+          "verified": true
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one",
+          "verified": true
+        },
+        {
+          "char": "<",
+          "codepoint": "U+003C",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals",
+          "verified": true
+        },
+        {
+          "char": ">",
+          "codepoint": "U+003E",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "?",
+          "codepoint": "U+003F",
+          "class": "non_gdt"
+        },
+        {
           "char": "@",
           "codepoint": "U+0040",
           "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "^",
+          "codepoint": "U+005E",
+          "class": "profile_line",
+          "verified": true
+        },
+        {
+          "char": "_",
+          "codepoint": "U+005F",
+          "class": "straightness"
+        },
+        {
+          "char": "`",
+          "codepoint": "U+0060",
+          "class": "plus_minus",
+          "verified": true
+        },
+        {
+          "char": "a",
+          "codepoint": "U+0061",
+          "class": "angularity",
+          "verified": true
+        },
+        {
+          "char": "b",
+          "codepoint": "U+0062",
+          "class": "perpendicularity",
+          "verified": true
+        },
+        {
+          "char": "c",
+          "codepoint": "U+0063",
+          "class": "flatness",
+          "verified": true
+        },
+        {
+          "char": "d",
+          "codepoint": "U+0064",
+          "class": "profile_surface",
+          "verified": true
+        },
+        {
+          "char": "e",
+          "codepoint": "U+0065",
+          "class": "circularity",
+          "verified": true
+        },
+        {
+          "char": "f",
+          "codepoint": "U+0066",
+          "class": "parallelism",
+          "verified": true
+        },
+        {
+          "char": "g",
+          "codepoint": "U+0067",
+          "class": "cylindricity",
+          "verified": true
+        },
+        {
+          "char": "h",
+          "codepoint": "U+0068",
+          "class": "circular_runout",
+          "verified": true
+        },
+        {
+          "char": "i",
+          "codepoint": "U+0069",
+          "class": "symmetry",
+          "verified": true
+        },
+        {
+          "char": "j",
+          "codepoint": "U+006A",
+          "class": "position",
+          "verified": true
+        },
+        {
+          "char": "k",
+          "codepoint": "U+006B",
+          "class": "profile_line"
+        },
+        {
+          "char": "l",
+          "codepoint": "U+006C",
+          "class": "non_gdt"
+        },
+        {
+          "char": "m",
+          "codepoint": "U+006D",
+          "class": "non_gdt"
+        },
+        {
+          "char": "n",
+          "codepoint": "U+006E",
+          "class": "diameter",
+          "verified": true
+        },
+        {
+          "char": "o",
+          "codepoint": "U+006F",
+          "class": "non_gdt"
+        },
+        {
+          "char": "p",
+          "codepoint": "U+0070",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "q",
+          "codepoint": "U+0071",
+          "class": "non_gdt"
+        },
+        {
+          "char": "r",
+          "codepoint": "U+0072",
+          "class": "concentricity",
+          "verified": true
+        },
+        {
+          "char": "s",
+          "codepoint": "U+0073",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "t",
+          "codepoint": "U+0074",
+          "class": "total_runout",
+          "verified": true
+        },
+        {
+          "char": "u",
+          "codepoint": "U+0075",
+          "class": "straightness"
+        },
+        {
+          "char": "v",
+          "codepoint": "U+0076",
+          "class": "counterbore",
+          "verified": true
+        },
+        {
+          "char": "w",
+          "codepoint": "U+0077",
+          "class": "countersink"
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "depth",
+          "verified": true
+        },
+        {
+          "char": "{",
+          "codepoint": "U+007B",
+          "class": "non_gdt"
+        },
+        {
+          "char": "}",
+          "codepoint": "U+007D",
+          "class": "non_gdt"
+        },
+        {
+          "char": "~",
+          "codepoint": "U+007E",
+          "class": "degree"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\AMGDT___.ttf"
+    },
+    "arial.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt"
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt"
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply",
+          "verified": true
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
+          "char": "□",
+          "codepoint": "U+25A1",
+          "class": "non_gdt"
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "degree",
+          "verified": true
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\arial.ttf"
+    },
+    "arialuni.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
+          "char": "↗",
+          "codepoint": "U+2197",
+          "class": "circular_runout",
+          "verified": true
+        },
+        {
+          "char": "↧",
+          "codepoint": "U+21A7",
+          "class": "depth",
+          "verified": true
+        },
+        {
+          "char": "∠",
+          "codepoint": "U+2220",
+          "class": "angularity",
+          "verified": true
+        },
+        {
+          "char": "∥",
+          "codepoint": "U+2225",
+          "class": "parallelism"
+        },
+        {
+          "char": "⊥",
+          "codepoint": "U+22A5",
+          "class": "perpendicularity"
+        },
+        {
+          "char": "⌀",
+          "codepoint": "U+2300",
+          "class": "diameter",
+          "verified": true
+        },
+        {
+          "char": "⌒",
+          "codepoint": "U+2312",
+          "class": "profile_line"
+        },
+        {
+          "char": "⌓",
+          "codepoint": "U+2313",
+          "class": "profile_surface",
+          "verified": true
+        },
+        {
+          "char": "⌖",
+          "codepoint": "U+2316",
+          "class": "position",
+          "verified": true
+        },
+        {
+          "char": "⌭",
+          "codepoint": "U+232D",
+          "class": "cylindricity",
+          "verified": true
+        },
+        {
+          "char": "⌮",
+          "codepoint": "U+232E",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⌯",
+          "codepoint": "U+232F",
+          "class": "symmetry",
+          "verified": true
+        },
+        {
+          "char": "⌰",
+          "codepoint": "U+2330",
+          "class": "total_runout",
+          "verified": true
+        },
+        {
+          "char": "⌱",
+          "codepoint": "U+2331",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⌴",
+          "codepoint": "U+2334",
+          "class": "counterbore",
+          "verified": true
+        },
+        {
+          "char": "⌵",
+          "codepoint": "U+2335",
+          "class": "countersink",
+          "verified": true
+        },
+        {
+          "char": "Ⓕ",
+          "codepoint": "U+24BB",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓛ",
+          "codepoint": "U+24C1",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓜ",
+          "codepoint": "U+24C2",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "Ⓟ",
+          "codepoint": "U+24C5",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "Ⓢ",
+          "codepoint": "U+24C8",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "Ⓣ",
+          "codepoint": "U+24C9",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "Ⓤ",
+          "codepoint": "U+24CA",
+          "class": "non_gdt"
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "degree",
+          "verified": true
+        },
+        {
+          "char": "◎",
+          "codepoint": "U+25CE",
+          "class": "concentricity",
+          "verified": true
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\ARIALUNI.ttf"
+    },
+    "calibri.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt"
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
+          "char": "↗",
+          "codepoint": "U+2197",
+          "class": "circular_runout",
+          "verified": true
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "degree",
+          "verified": true
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\calibri.ttf"
+    },
+    "cambria.ttc": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt"
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero",
+          "verified": true
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter",
+          "verified": true
+        },
+        {
+          "char": "↗",
+          "codepoint": "U+2197",
+          "class": "circular_runout",
+          "verified": true
+        },
+        {
+          "char": "↧",
+          "codepoint": "U+21A7",
+          "class": "depth",
+          "verified": true
+        },
+        {
+          "char": "∠",
+          "codepoint": "U+2220",
+          "class": "angularity",
+          "verified": true
+        },
+        {
+          "char": "∥",
+          "codepoint": "U+2225",
+          "class": "parallelism"
+        },
+        {
+          "char": "⊥",
+          "codepoint": "U+22A5",
+          "class": "perpendicularity",
+          "verified": true
+        },
+        {
+          "char": "⌀",
+          "codepoint": "U+2300",
+          "class": "diameter"
+        },
+        {
+          "char": "⌒",
+          "codepoint": "U+2312",
+          "class": "profile_line",
+          "verified": true
+        },
+        {
+          "char": "⌓",
+          "codepoint": "U+2313",
+          "class": "profile_surface"
+        },
+        {
+          "char": "⌖",
+          "codepoint": "U+2316",
+          "class": "position",
+          "verified": true
+        },
+        {
+          "char": "⌰",
+          "codepoint": "U+2330",
+          "class": "total_runout",
+          "verified": true
+        },
+        {
+          "char": "⌱",
+          "codepoint": "U+2331",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⌴",
+          "codepoint": "U+2334",
+          "class": "counterbore",
+          "verified": true
+        },
+        {
+          "char": "⌵",
+          "codepoint": "U+2335",
+          "class": "countersink"
+        },
+        {
+          "char": "⏀",
+          "codepoint": "U+23C0",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⏁",
+          "codepoint": "U+23C1",
+          "class": "non_gdt"
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "degree",
+          "verified": true
+        },
+        {
+          "char": "◎",
+          "codepoint": "U+25CE",
+          "class": "concentricity"
+        },
+        {
+          "char": "⟂",
+          "codepoint": "U+27C2",
+          "class": "perpendicularity"
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\cambria.ttc"
+    },
+    "consola.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero",
+          "verified": true
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals",
+          "verified": true
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "O",
+          "codepoint": "U+004F",
+          "class": "zero"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
+        },
+        {
+          "char": "X",
+          "codepoint": "U+0058",
+          "class": "multiply"
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "multiply"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "degree",
+          "verified": true
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\consola.ttf"
+    },
+    "gdt_____.ttf": {
+      "enabled": true,
+      "source_kind": "cad",
+      "mappings": [
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero",
+          "verified": true
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one",
+          "verified": true
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
         },
         {
           "char": "^",
@@ -26,9 +1014,16 @@
           "class": "straightness"
         },
         {
+          "char": "`",
+          "codepoint": "U+0060",
+          "class": "plus_minus",
+          "verified": true
+        },
+        {
           "char": "a",
           "codepoint": "U+0061",
-          "class": "angularity"
+          "class": "angularity",
+          "verified": true
         },
         {
           "char": "b",
@@ -38,37 +1033,44 @@
         {
           "char": "c",
           "codepoint": "U+0063",
-          "class": "flatness"
+          "class": "flatness",
+          "verified": true
         },
         {
           "char": "d",
           "codepoint": "U+0064",
-          "class": "profile_surface"
+          "class": "profile_surface",
+          "verified": true
         },
         {
           "char": "e",
           "codepoint": "U+0065",
-          "class": "circularity"
+          "class": "circularity",
+          "verified": true
         },
         {
           "char": "f",
           "codepoint": "U+0066",
-          "class": "parallelism"
+          "class": "parallelism",
+          "verified": true
         },
         {
           "char": "g",
           "codepoint": "U+0067",
-          "class": "cylindricity"
+          "class": "cylindricity",
+          "verified": true
         },
         {
           "char": "h",
           "codepoint": "U+0068",
-          "class": "circular_runout"
+          "class": "circular_runout",
+          "verified": true
         },
         {
           "char": "i",
           "codepoint": "U+0069",
-          "class": "symmetry"
+          "class": "symmetry",
+          "verified": true
         },
         {
           "char": "j",
@@ -93,7 +1095,8 @@
         {
           "char": "n",
           "codepoint": "U+006E",
-          "class": "non_gdt"
+          "class": "diameter",
+          "verified": true
         },
         {
           "char": "o",
@@ -103,7 +1106,8 @@
         {
           "char": "p",
           "codepoint": "U+0070",
-          "class": "non_gdt"
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "q",
@@ -113,275 +1117,61 @@
         {
           "char": "r",
           "codepoint": "U+0072",
-          "class": "concentricity"
-        },
-        {
-          "char": "t",
-          "codepoint": "U+0074",
-          "class": "total_runout"
-        },
-        {
-          "char": "u",
-          "codepoint": "U+0075",
-          "class": "straightness"
-        },
-        {
-          "char": "{",
-          "codepoint": "U+007B",
-          "class": "non_gdt"
-        },
-        {
-          "char": "}",
-          "codepoint": "U+007D",
-          "class": "non_gdt"
-        }
-      ],
-      "font_path": "C:\\WINDOWS\\Fonts\\AMGDT___.ttf"
-    },
-    "arial.ttf": {
-      "enabled": true,
-      "source_kind": "unicode",
-      "mappings": [
-        {
-          "char": "○",
-          "codepoint": "U+25CB",
-          "class": "circularity"
-        }
-      ],
-      "font_path": "C:\\WINDOWS\\Fonts\\arial.ttf"
-    },
-    "arialuni.ttf": {
-      "enabled": true,
-      "source_kind": "unicode",
-      "mappings": [
-        {
-          "char": "↗",
-          "codepoint": "U+2197",
-          "class": "circular_runout"
-        },
-        {
-          "char": "∠",
-          "codepoint": "U+2220",
-          "class": "angularity"
-        },
-        {
-          "char": "∥",
-          "codepoint": "U+2225",
-          "class": "parallelism"
-        },
-        {
-          "char": "⊥",
-          "codepoint": "U+22A5",
-          "class": "perpendicularity"
-        },
-        {
-          "char": "⌒",
-          "codepoint": "U+2312",
-          "class": "profile_line"
-        },
-        {
-          "char": "⌓",
-          "codepoint": "U+2313",
-          "class": "profile_surface"
-        },
-        {
-          "char": "⌖",
-          "codepoint": "U+2316",
-          "class": "position"
-        },
-        {
-          "char": "⌭",
-          "codepoint": "U+232D",
-          "class": "cylindricity"
-        },
-        {
-          "char": "⌯",
-          "codepoint": "U+232F",
-          "class": "symmetry"
-        },
-        {
-          "char": "⌰",
-          "codepoint": "U+2330",
-          "class": "total_runout"
-        },
-        {
-          "char": "○",
-          "codepoint": "U+25CB",
-          "class": "circularity"
-        },
-        {
-          "char": "◎",
-          "codepoint": "U+25CE",
-          "class": "concentricity"
-        }
-      ],
-      "font_path": "C:\\WINDOWS\\Fonts\\ARIALUNI.ttf"
-    },
-    "cambria.ttc": {
-      "enabled": true,
-      "source_kind": "unicode",
-      "mappings": [
-        {
-          "char": "↗",
-          "codepoint": "U+2197",
-          "class": "circular_runout"
-        },
-        {
-          "char": "∠",
-          "codepoint": "U+2220",
-          "class": "angularity"
-        },
-        {
-          "char": "∥",
-          "codepoint": "U+2225",
-          "class": "parallelism"
-        },
-        {
-          "char": "⊥",
-          "codepoint": "U+22A5",
-          "class": "perpendicularity"
-        },
-        {
-          "char": "⌒",
-          "codepoint": "U+2312",
-          "class": "profile_line"
-        },
-        {
-          "char": "⌓",
-          "codepoint": "U+2313",
-          "class": "profile_surface"
-        },
-        {
-          "char": "⌖",
-          "codepoint": "U+2316",
-          "class": "position"
-        },
-        {
-          "char": "⌰",
-          "codepoint": "U+2330",
-          "class": "total_runout"
-        },
-        {
-          "char": "○",
-          "codepoint": "U+25CB",
-          "class": "circularity"
-        },
-        {
-          "char": "◎",
-          "codepoint": "U+25CE",
-          "class": "concentricity"
-        }
-      ],
-      "font_path": "C:\\WINDOWS\\Fonts\\cambria.ttc"
-    },
-    "gdt_____.ttf": {
-      "enabled": true,
-      "source_kind": "cad",
-      "mappings": [
-        {
-          "char": "a",
-          "codepoint": "U+0061",
-          "class": "angularity"
-        },
-        {
-          "char": "b",
-          "codepoint": "U+0062",
-          "class": "perpendicularity"
-        },
-        {
-          "char": "c",
-          "codepoint": "U+0063",
-          "class": "flatness"
-        },
-        {
-          "char": "d",
-          "codepoint": "U+0064",
-          "class": "profile_surface"
-        },
-        {
-          "char": "e",
-          "codepoint": "U+0065",
-          "class": "circularity"
-        },
-        {
-          "char": "f",
-          "codepoint": "U+0066",
-          "class": "parallelism"
-        },
-        {
-          "char": "g",
-          "codepoint": "U+0067",
-          "class": "cylindricity"
-        },
-        {
-          "char": "h",
-          "codepoint": "U+0068",
-          "class": "circular_runout"
-        },
-        {
-          "char": "i",
-          "codepoint": "U+0069",
-          "class": "symmetry"
-        },
-        {
-          "char": "j",
-          "codepoint": "U+006A",
-          "class": "position"
-        },
-        {
-          "char": "k",
-          "codepoint": "U+006B",
-          "class": "profile_line"
-        },
-        {
-          "char": "l",
-          "codepoint": "U+006C",
-          "class": "non_gdt"
-        },
-        {
-          "char": "m",
-          "codepoint": "U+006D",
-          "class": "non_gdt"
-        },
-        {
-          "char": "n",
-          "codepoint": "U+006E",
-          "class": "non_gdt"
-        },
-        {
-          "char": "o",
-          "codepoint": "U+006F",
-          "class": "non_gdt"
-        },
-        {
-          "char": "p",
-          "codepoint": "U+0070",
-          "class": "non_gdt"
-        },
-        {
-          "char": "q",
-          "codepoint": "U+0071",
-          "class": "non_gdt"
-        },
-        {
-          "char": "r",
-          "codepoint": "U+0072",
-          "class": "concentricity"
+          "class": "concentricity",
+          "verified": true
         },
         {
           "char": "s",
           "codepoint": "U+0073",
-          "class": "non_gdt"
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "t",
           "codepoint": "U+0074",
-          "class": "total_runout"
+          "class": "total_runout",
+          "verified": true
         },
         {
           "char": "u",
           "codepoint": "U+0075",
-          "class": "straightness"
+          "class": "straightness",
+          "verified": true
+        },
+        {
+          "char": "v",
+          "codepoint": "U+0076",
+          "class": "counterbore",
+          "verified": true
+        },
+        {
+          "char": "w",
+          "codepoint": "U+0077",
+          "class": "countersink",
+          "verified": true
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "depth",
+          "verified": true
+        },
+        {
+          "char": "~",
+          "codepoint": "U+007E",
+          "class": "degree"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree",
+          "verified": true
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus",
+          "verified": true
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\gdt_____.ttf"
@@ -391,9 +1181,59 @@
       "source_kind": "unicode",
       "mappings": [
         {
+          "char": "*",
+          "codepoint": "U+002A",
+          "class": "multiply"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals",
+          "verified": true
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus",
+          "verified": true
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
           "char": "∠",
           "codepoint": "U+2220",
-          "class": "angularity"
+          "class": "angularity",
+          "verified": true
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\isocp___.ttf"
@@ -403,9 +1243,84 @@
       "source_kind": "unicode",
       "mappings": [
         {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one",
+          "verified": true
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "_",
+          "codepoint": "U+005F",
+          "class": "straightness"
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "multiply"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus",
+          "verified": true
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter",
+          "verified": true
+        },
+        {
           "char": "∠",
           "codepoint": "U+2220",
-          "class": "angularity"
+          "class": "angularity",
+          "verified": true
+        },
+        {
+          "char": "⌀",
+          "codepoint": "U+2300",
+          "class": "diameter"
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\isocpeur.ttf"
@@ -415,14 +1330,97 @@
       "source_kind": "unicode",
       "mappings": [
         {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt"
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt"
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one",
+          "verified": true
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "multiply"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
           "char": "↗",
           "codepoint": "U+2197",
-          "class": "circular_runout"
+          "class": "circular_runout",
+          "verified": true
         },
         {
           "char": "○",
           "codepoint": "U+25CB",
-          "class": "circularity"
+          "class": "circularity",
+          "verified": true
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\segoeui.ttf"
@@ -432,14 +1430,100 @@
       "source_kind": "unicode",
       "mappings": [
         {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt"
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus",
+          "verified": true
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus",
+          "verified": true
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
           "char": "↗",
           "codepoint": "U+2197",
-          "class": "circular_runout"
+          "class": "circular_runout",
+          "verified": true
+        },
+        {
+          "char": "↧",
+          "codepoint": "U+21A7",
+          "class": "depth",
+          "verified": true
         },
         {
           "char": "∠",
           "codepoint": "U+2220",
-          "class": "angularity"
+          "class": "angularity",
+          "verified": true
         },
         {
           "char": "∥",
@@ -452,6 +1536,11 @@
           "class": "perpendicularity"
         },
         {
+          "char": "⌀",
+          "codepoint": "U+2300",
+          "class": "diameter"
+        },
+        {
           "char": "⌒",
           "codepoint": "U+2312",
           "class": "profile_line"
@@ -459,37 +1548,119 @@
         {
           "char": "⌓",
           "codepoint": "U+2313",
-          "class": "profile_surface"
+          "class": "profile_surface",
+          "verified": true
         },
         {
           "char": "⌖",
           "codepoint": "U+2316",
-          "class": "position"
+          "class": "position",
+          "verified": true
         },
         {
           "char": "⌭",
           "codepoint": "U+232D",
-          "class": "cylindricity"
+          "class": "cylindricity",
+          "verified": true
+        },
+        {
+          "char": "⌮",
+          "codepoint": "U+232E",
+          "class": "non_gdt"
         },
         {
           "char": "⌯",
           "codepoint": "U+232F",
-          "class": "symmetry"
+          "class": "symmetry",
+          "verified": true
         },
         {
           "char": "⌰",
           "codepoint": "U+2330",
-          "class": "total_runout"
+          "class": "total_runout",
+          "verified": true
+        },
+        {
+          "char": "⌱",
+          "codepoint": "U+2331",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⌴",
+          "codepoint": "U+2334",
+          "class": "counterbore"
+        },
+        {
+          "char": "⌵",
+          "codepoint": "U+2335",
+          "class": "countersink"
+        },
+        {
+          "char": "⏁",
+          "codepoint": "U+23C1",
+          "class": "non_gdt"
+        },
+        {
+          "char": "⏢",
+          "codepoint": "U+23E2",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "⏣",
+          "codepoint": "U+23E3",
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "⏤",
           "codepoint": "U+23E4",
-          "class": "straightness"
+          "class": "straightness",
+          "verified": true
         },
         {
           "char": "⏥",
           "codepoint": "U+23E5",
-          "class": "flatness"
+          "class": "flatness",
+          "verified": true
+        },
+        {
+          "char": "Ⓕ",
+          "codepoint": "U+24BB",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓛ",
+          "codepoint": "U+24C1",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓜ",
+          "codepoint": "U+24C2",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "Ⓟ",
+          "codepoint": "U+24C5",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓢ",
+          "codepoint": "U+24C8",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓣ",
+          "codepoint": "U+24C9",
+          "class": "non_gdt"
+        },
+        {
+          "char": "Ⓤ",
+          "codepoint": "U+24CA",
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "○",
@@ -499,7 +1670,14 @@
         {
           "char": "◎",
           "codepoint": "U+25CE",
-          "class": "concentricity"
+          "class": "concentricity",
+          "verified": true
+        },
+        {
+          "char": "⟂",
+          "codepoint": "U+27C2",
+          "class": "perpendicularity",
+          "verified": true
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\seguisym.ttf"
@@ -509,9 +1687,65 @@
       "source_kind": "cad",
       "mappings": [
         {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero",
+          "verified": true
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one",
+          "verified": true
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
+        },
+        {
+          "char": "^",
+          "codepoint": "U+005E",
+          "class": "profile_line"
+        },
+        {
+          "char": "_",
+          "codepoint": "U+005F",
+          "class": "straightness",
+          "verified": true
+        },
+        {
+          "char": "`",
+          "codepoint": "U+0060",
+          "class": "plus_minus"
+        },
+        {
           "char": "a",
           "codepoint": "U+0061",
-          "class": "angularity"
+          "class": "angularity",
+          "verified": true
         },
         {
           "char": "b",
@@ -521,7 +1755,8 @@
         {
           "char": "c",
           "codepoint": "U+0063",
-          "class": "flatness"
+          "class": "flatness",
+          "verified": true
         },
         {
           "char": "d",
@@ -531,32 +1766,38 @@
         {
           "char": "e",
           "codepoint": "U+0065",
-          "class": "circularity"
+          "class": "circularity",
+          "verified": true
         },
         {
           "char": "f",
           "codepoint": "U+0066",
-          "class": "parallelism"
+          "class": "parallelism",
+          "verified": true
         },
         {
           "char": "g",
           "codepoint": "U+0067",
-          "class": "cylindricity"
+          "class": "cylindricity",
+          "verified": true
         },
         {
           "char": "h",
           "codepoint": "U+0068",
-          "class": "circular_runout"
+          "class": "circular_runout",
+          "verified": true
         },
         {
           "char": "i",
           "codepoint": "U+0069",
-          "class": "symmetry"
+          "class": "symmetry",
+          "verified": true
         },
         {
           "char": "j",
           "codepoint": "U+006A",
-          "class": "position"
+          "class": "position",
+          "verified": true
         },
         {
           "char": "k",
@@ -576,7 +1817,8 @@
         {
           "char": "n",
           "codepoint": "U+006E",
-          "class": "non_gdt"
+          "class": "diameter",
+          "verified": true
         },
         {
           "char": "o",
@@ -586,7 +1828,8 @@
         {
           "char": "p",
           "codepoint": "U+0070",
-          "class": "non_gdt"
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "q",
@@ -596,12 +1839,14 @@
         {
           "char": "r",
           "codepoint": "U+0072",
-          "class": "concentricity"
+          "class": "concentricity",
+          "verified": true
         },
         {
           "char": "s",
           "codepoint": "U+0073",
-          "class": "non_gdt"
+          "class": "non_gdt",
+          "verified": true
         },
         {
           "char": "t",
@@ -612,9 +1857,220 @@
           "char": "u",
           "codepoint": "U+0075",
           "class": "straightness"
+        },
+        {
+          "char": "v",
+          "codepoint": "U+0076",
+          "class": "counterbore"
+        },
+        {
+          "char": "w",
+          "codepoint": "U+0077",
+          "class": "countersink"
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "depth"
+        },
+        {
+          "char": "~",
+          "codepoint": "U+007E",
+          "class": "degree",
+          "verified": true
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree",
+          "verified": true
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
         }
       ],
       "font_path": "C:\\WINDOWS\\Fonts\\SWGDT.ttf"
+    },
+    "tahoma.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt"
+        },
+        {
+          "char": "%",
+          "codepoint": "U+0025",
+          "class": "non_gdt"
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r"
+        },
+        {
+          "char": "_",
+          "codepoint": "U+005F",
+          "class": "straightness",
+          "verified": true
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "multiply"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        },
+        {
+          "char": "○",
+          "codepoint": "U+25CB",
+          "class": "circularity",
+          "verified": true
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\tahoma.ttf"
+    },
+    "verdana.ttf": {
+      "enabled": true,
+      "source_kind": "unicode",
+      "mappings": [
+        {
+          "char": "#",
+          "codepoint": "U+0023",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "$",
+          "codepoint": "U+0024",
+          "class": "non_gdt",
+          "verified": true
+        },
+        {
+          "char": "&",
+          "codepoint": "U+0026",
+          "class": "non_gdt"
+        },
+        {
+          "char": "+",
+          "codepoint": "U+002B",
+          "class": "plus"
+        },
+        {
+          "char": "-",
+          "codepoint": "U+002D",
+          "class": "minus"
+        },
+        {
+          "char": "0",
+          "codepoint": "U+0030",
+          "class": "zero"
+        },
+        {
+          "char": "1",
+          "codepoint": "U+0031",
+          "class": "one"
+        },
+        {
+          "char": "=",
+          "codepoint": "U+003D",
+          "class": "equals"
+        },
+        {
+          "char": "@",
+          "codepoint": "U+0040",
+          "class": "non_gdt"
+        },
+        {
+          "char": "R",
+          "codepoint": "U+0052",
+          "class": "radius_r",
+          "verified": true
+        },
+        {
+          "char": "x",
+          "codepoint": "U+0078",
+          "class": "multiply"
+        },
+        {
+          "char": "°",
+          "codepoint": "U+00B0",
+          "class": "degree"
+        },
+        {
+          "char": "±",
+          "codepoint": "U+00B1",
+          "class": "plus_minus"
+        },
+        {
+          "char": "×",
+          "codepoint": "U+00D7",
+          "class": "multiply"
+        },
+        {
+          "char": "Ø",
+          "codepoint": "U+00D8",
+          "class": "diameter"
+        }
+      ],
+      "font_path": "C:\\WINDOWS\\Fonts\\verdana.ttf"
     }
   }
 }

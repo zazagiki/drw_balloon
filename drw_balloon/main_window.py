@@ -1,9 +1,10 @@
 import copy
 import math
 from pathlib import Path
+import time
 import uuid
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -15,6 +16,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPalette,
     QPixmap,
+    QShortcut,
     QTransform,
     QUndoStack,
 )
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -74,6 +77,8 @@ from .dimension_detector import (
     detect_from_pdf_hybrid,
     detect_from_raster_rgb,
     find_aware_detection,
+    get_last_imperial_probability,
+    get_last_raw_ocr_boxes,
     is_raster_ocr_available,
     parse_spec_input,
     update_gdt_spec_tolerance,
@@ -88,20 +93,28 @@ from .geometry import (
     create_toolbar_icon,
     create_zoom_icon,
 )
-from .items import AwareTargetOverlayItem, DebugDetectionsOverlayItem, MarkerItem
+from .items import (
+    AwareTargetOverlayItem,
+    DebugDetectionsOverlayItem,
+    MarkerItem,
+    RawOcrDebugOverlayItem,
+)
 from .locales import LocaleManager
 from .project_io import (
     export_dimensions_csv,
     export_dimensions_xlsx,
     export_scene_to_file,
-    load_bproj_archive,
-    load_raster_or_pdf_file,
-    render_pdf_page,
+    load_bproj_archive_image,
+    load_source_image,
+    prompt_import_options,
+    render_pdf_page_image,
     render_scene_to_image,
     save_bproj_archive,
 )
 from .widgets import (
     AboutDialog,
+    BackgroundTaskWorker,
+    BusyProgressDialog,
     ChangeDpiDialog,
     DimensionsTableWidget,
     LayerTreeWidget,
@@ -110,7 +123,7 @@ from .widgets import (
 
 
 class DetectionWorker(QThread):
-    finishedDetection = Signal(int, list, str)  # (generation_id, detections, mode_label)
+    finishedDetection = Signal(int, list, str, float, list)  # (gen, detections, mode, imp_prob, raw_ocr_boxes)
 
     def __init__(
         self,
@@ -158,7 +171,13 @@ class DetectionWorker(QThread):
                     filter_border=self.filter_border,
                     filter_titleblock=self.filter_titleblock,
                 )
-                self.finishedDetection.emit(self.generation_id, dets, mode_label)
+                self.finishedDetection.emit(
+                    self.generation_id,
+                    dets,
+                    mode_label,
+                    get_last_imperial_probability(),
+                    get_last_raw_ocr_boxes(),
+                )
             elif self.rgb_bytes is not None:
                 dets = detect_from_raster_rgb(
                     self.rgb_bytes,
@@ -168,11 +187,17 @@ class DetectionWorker(QThread):
                     filter_border=self.filter_border,
                     filter_titleblock=self.filter_titleblock,
                 )
-                self.finishedDetection.emit(self.generation_id, dets, "raster OCR")
+                self.finishedDetection.emit(
+                    self.generation_id,
+                    dets,
+                    "raster OCR",
+                    get_last_imperial_probability(),
+                    get_last_raw_ocr_boxes(),
+                )
             else:
-                self.finishedDetection.emit(self.generation_id, [], "none")
+                self.finishedDetection.emit(self.generation_id, [], "none", 0.0, [])
         except Exception:
-            self.finishedDetection.emit(self.generation_id, [], "error")
+            self.finishedDetection.emit(self.generation_id, [], "error", 0.0, [])
 
 
 class MainWindow(QMainWindow):
@@ -196,16 +221,28 @@ class MainWindow(QMainWindow):
         self.bg_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.scene.addItem(self.bg_item)
         self.bg_pixmap = QPixmap()
-        self.bg_dpi: int = 150
+        self.bg_dpi: int = 300
         self.pdf_bytes: bytes | None = None
         self.pdf_page_index: int = 0
         self.pdf_rotation: int = 0
         self.pdf_crop_norm: tuple[float, float, float, float] | None = None
+        self.pdf_min_line_width_mm: float = 0.0
+        self._busy_worker: BackgroundTaskWorker | None = None
+        self._busy_dialog: BusyProgressDialog | None = None
+        self._detect_t0: float = 0.0
+        self._detect_est_s: float = 1.5
+        self._detect_timer = QTimer(self)
+        self._detect_timer.setInterval(40)
+        self._detect_timer.timeout.connect(self._tick_detect_progress)
 
-        # Debug vrstva detekovaných kót, Aware Ballooning překryv a asynchronní detekce
+        # Debug vrstva detekovaných kót, tajný Ctrl+D OCR překryv, Aware Ballooning a asynchronní detekce
         self.debug_overlay = DebugDetectionsOverlayItem()
         self.debug_overlay.setVisible(False)
         self.scene.addItem(self.debug_overlay)
+
+        self.raw_ocr_overlay = RawOcrDebugOverlayItem()
+        self.raw_ocr_overlay.setVisible(False)
+        self.scene.addItem(self.raw_ocr_overlay)
 
         self.aware_overlay = AwareTargetOverlayItem()
         self.aware_overlay.set_show_cone(self.settings.value("ui/show_aware_cone", False, type=bool))
@@ -216,6 +253,11 @@ class MainWindow(QMainWindow):
         self._detect_worker: DetectionWorker | None = None
         self._active_workers: list[DetectionWorker] = []
         self._last_detect_mode: str = ""
+        self._ocr_ready: bool = False
+        self._status_flash_step: int = 0
+        self._status_flash_timer = QTimer(self)
+        self._status_flash_timer.setSingleShot(True)
+        self._status_flash_timer.timeout.connect(self._advance_status_flash)
 
         self.source_filename: str = ""
         self.source_stem: str = "projekt"
@@ -345,6 +387,7 @@ class MainWindow(QMainWindow):
                 pass
             app.setPalette(app.style().standardPalette())
             self.view.setBackgroundBrush(QBrush(QColor("#2B2B2B")))
+            self._update_imperial_troll_style()
             self.refresh_dimensions_table()
             return
 
@@ -389,7 +432,47 @@ class MainWindow(QMainWindow):
             self.view.setBackgroundBrush(QBrush(QColor("#313335")))
 
         app.setPalette(palette)
+        self._update_imperial_troll_style()
         self.refresh_dimensions_table()
+
+    def _update_imperial_troll_style(self):
+        if not hasattr(self, "imperial_troll_label"):
+            return
+        app = QApplication.instance()
+        pal = app.palette() if app is not None else self.palette()
+        bg = pal.color(QPalette.ColorRole.Window)
+        fg = pal.color(QPalette.ColorRole.WindowText)
+        # Jemná, nenápadná šedá (82 % pozadí + 18 % text) čitelná až při pozorném pohledu na světlém i tmavém motivu
+        r = int(round(bg.red() * 0.82 + fg.red() * 0.18))
+        g = int(round(bg.green() * 0.82 + fg.green() * 0.18))
+        b = int(round(bg.blue() * 0.82 + fg.blue() * 0.18))
+        self.imperial_troll_label.setStyleSheet(
+            f"color: rgb({r}, {g}, {b}); background: transparent; font-style: italic;"
+        )
+
+    def _center_imperial_troll_label(self):
+        if not hasattr(self, "imperial_troll_label"):
+            return
+        sb = self.statusBar()
+        self.imperial_troll_label.adjustSize()
+        lw = self.imperial_troll_label.width()
+        lh = self.imperial_troll_label.height()
+        x = max(0, (sb.width() - lw) // 2)
+        y = max(0, (sb.height() - lh) // 2)
+        self.imperial_troll_label.move(x, y)
+
+    def _set_imperial_troll_visible(self, visible: bool):
+        if not hasattr(self, "imperial_troll_label"):
+            return
+        self.imperial_troll_label.setVisible(bool(visible))
+        if visible:
+            self._center_imperial_troll_label()
+            self.imperial_troll_label.raise_()
+
+    def eventFilter(self, obj, event):
+        if obj is self.statusBar() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._center_imperial_troll_label()
+        return super().eventFilter(obj, event)
 
     def _set_action_tip_with_shortcut(self, action: QAction, text: str):
         sc = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
@@ -657,8 +740,12 @@ class MainWindow(QMainWindow):
         self.act_select_all.triggered.connect(self.select_all_markers)
 
         self.act_duplicate = QAction("", self)
-        self.act_duplicate.setShortcut(QKeySequence("Ctrl+D"))
+        self.act_duplicate.setShortcut(QKeySequence("Ctrl+Shift+D"))
         self.act_duplicate.triggered.connect(self.duplicate_selected_markers)
+
+        # Tajný debug režim surových OCR boxů (Ctrl+D, záměrně mimo menu)
+        self._shortcut_raw_ocr_debug = QShortcut(QKeySequence("Ctrl+D"), self)
+        self._shortcut_raw_ocr_debug.activated.connect(self.toggle_raw_ocr_debug)
 
         # Zarovnání (PowerPoint styl)
         self.act_align_left = QAction(create_align_icon("left"), "", self)
@@ -917,10 +1004,29 @@ class MainWindow(QMainWindow):
 
         self.toolbar.addSeparator()
 
+        self.detect_status_label = QLabel("")
+        self.detect_status_label.setVisible(False)
+        self.detect_progress = QProgressBar()
+        self.detect_progress.setRange(0, 100)
+        self.detect_progress.setValue(0)
+        self.detect_progress.setFixedWidth(120)
+        self.detect_progress.setFixedHeight(14)
+        self.detect_progress.setFormat("%p %")
+        self.detect_progress.setVisible(False)
         self.bg_info_label = QLabel("")
         self.zoom_label = QLabel(" 100 % ")
+        self.statusBar().addPermanentWidget(self.detect_status_label)
+        self.statusBar().addPermanentWidget(self.detect_progress)
         self.statusBar().addPermanentWidget(self.bg_info_label)
         self.statusBar().addPermanentWidget(self.zoom_label)
+
+        # Nenápadný easter egg uprostřed stavového řádku pro imperiální (palcové) výkresy
+        self.imperial_troll_label = QLabel("Boooo! Go metric!", self.statusBar())
+        self.imperial_troll_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.imperial_troll_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.imperial_troll_label.setVisible(False)
+        self.statusBar().installEventFilter(self)
+        self._update_imperial_troll_style()
 
     def _build_right_dock(self):
         self.dock = QDockWidget("", self)
@@ -1145,10 +1251,68 @@ class MainWindow(QMainWindow):
                 )
             )
 
-    def run_dimension_detection(self):
+    def _run_with_progress(
+        self,
+        title_text: str,
+        task_fn,
+        on_success,
+        error_title_key: str,
+        error_msg_key: str,
+    ):
+        if self._busy_worker is not None and self._busy_worker.isRunning():
+            return
+
+        dlg = BusyProgressDialog(title_text, parent=self)
+        worker = BackgroundTaskWorker(task_fn, parent=self)
+        self._busy_dialog = dlg
+        self._busy_worker = worker
+
+        def _on_stage(stage_key: str, start_pct: float, ceiling_pct: float, est_s: float):
+            if self._busy_dialog is dlg:
+                dlg.set_stage(self.tr(stage_key), start_pct, ceiling_pct, est_s)
+
+        def _finish_ui():
+            if self._busy_dialog is dlg:
+                dlg.finish_and_close()
+                self._busy_dialog = None
+            if self._busy_worker is worker:
+                self._busy_worker = None
+
+        def _on_ok(result):
+            _finish_ui()
+            on_success(result)
+
+        def _on_err(err_msg: str):
+            _finish_ui()
+            QMessageBox.critical(self, self.tr(error_title_key), self.tr(error_msg_key, err=err_msg))
+
+        worker.stageChanged.connect(_on_stage)
+        worker.succeeded.connect(_on_ok)
+        worker.failed.connect(_on_err)
+        worker.finished.connect(worker.deleteLater)
+
+        dlg.show()
+        worker.start()
+
+    def _tick_detect_progress(self):
+        elapsed = max(0.0, time.monotonic() - self._detect_t0)
+        frac = 1.0 - math.exp(-2.0 * elapsed / max(0.25, self._detect_est_s))
+        self.detect_progress.setValue(min(98, max(5, int(round(98.0 * frac)))))
+
+    def _hide_detect_progress(self):
+        self._detect_timer.stop()
+        self.detect_status_label.setVisible(False)
+        self.detect_progress.setVisible(False)
+
+    def run_dimension_detection(self, precomputed_rgb: tuple[bytes, int, int, int] | None = None):
         self._detect_generation += 1
         gen = self._detect_generation
+        self._ocr_ready = False
+        self._clear_aware_preview()
+        self._sync_ghost()
         self.debug_overlay.set_detections([])
+        self.raw_ocr_overlay.set_boxes([])
+        self._hide_detect_progress()
 
         if self.bg_pixmap.isNull():
             return
@@ -1159,12 +1323,21 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(self.tr("status.detect_no_ocr"))
             return
 
-        if self.act_debug_detect.isChecked():
-            self.statusBar().showMessage(self.tr("status.detect_running"))
+        if precomputed_rgb is not None:
+            rgb_bytes, img_w, img_h, bpl = precomputed_rgb
+        else:
+            qimg = self.bg_pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
+            img_w, img_h, bpl = qimg.width(), qimg.height(), qimg.bytesPerLine()
+            rgb_bytes = bytes(qimg.constBits())
 
-        qimg = self.bg_pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
-        img_w, img_h, bpl = qimg.width(), qimg.height(), qimg.bytesPerLine()
-        rgb_bytes = bytes(qimg.constBits())
+        mpix = (img_w * img_h) / 1_000_000.0
+        self._detect_est_s = max(0.8, mpix * (0.12 if self.pdf_bytes is not None else 0.30))
+        self._detect_t0 = time.monotonic()
+        self.detect_status_label.setText(f" {self.tr('status.detect_running')} ")
+        self.detect_status_label.setVisible(True)
+        self.detect_progress.setValue(5)
+        self.detect_progress.setVisible(True)
+        self._detect_timer.start()
 
         use_filter = self.act_filter_boilerplate.isChecked()
         worker = DetectionWorker(
@@ -1193,15 +1366,44 @@ class MainWindow(QMainWindow):
             self._active_workers.remove(worker)
         worker.deleteLater()
 
-    def _on_detection_finished(self, generation_id: int, detections: list[DetectedDimension], mode_label: str):
+    def toggle_raw_ocr_debug(self):
+        visible = not self.raw_ocr_overlay.isVisible()
+        self.raw_ocr_overlay.setVisible(visible)
+        if visible:
+            self.statusBar().showMessage(
+                f"Raw OCR debug: ON ({self.raw_ocr_overlay.box_count()} raw boxes)"
+            )
+        else:
+            self.statusBar().showMessage("Raw OCR debug: OFF")
+
+    def _on_detection_finished(
+        self,
+        generation_id: int,
+        detections: list[DetectedDimension],
+        mode_label: str,
+        imperial_prob: float = 0.0,
+        raw_ocr_boxes: list | None = None,
+    ):
         if generation_id != self._detect_generation:
             return
+        self._hide_detect_progress()
+        self._ocr_ready = True
+        self._clear_status_flash()
+        self._set_imperial_troll_visible(imperial_prob > 0.80)
         self._last_detect_mode = mode_label
         self.debug_overlay.set_detections(detections)
-        if self.act_debug_detect.isChecked():
+        self.raw_ocr_overlay.set_boxes(raw_ocr_boxes or [])
+        self._sync_ghost()
+        if self.raw_ocr_overlay.isVisible():
+            self.statusBar().showMessage(
+                f"Raw OCR debug: ON ({self.raw_ocr_overlay.box_count()} raw boxes)"
+            )
+        elif self.act_debug_detect.isChecked():
             self.statusBar().showMessage(
                 self.tr("status.detect_done", mode=mode_label, count=len(detections))
             )
+        elif self.view.mode == "place_aware":
+            self.statusBar().showMessage(self.tr("status.mode_place_aware"))
         if (
             self.view.mode == "place_aware"
             and self.view.underMouse()
@@ -1233,8 +1435,52 @@ class MainWindow(QMainWindow):
         if was_matched and self.view.mode == "place_aware":
             self.statusBar().showMessage(self.tr("status.mode_place_aware"))
 
+    def _is_aware_blocked(self) -> bool:
+        return self.view.mode == "place_aware" and not self._ocr_ready
+
+    def _apply_status_flash_style(self, active: bool):
+        sb = self.statusBar()
+        if active:
+            sb.setStyleSheet(
+                "QStatusBar { background-color: #C62828; color: #FFFFFF; font-weight: bold; }"
+                "QStatusBar QLabel { color: #FFFFFF; background: transparent; }"
+            )
+        else:
+            sb.setStyleSheet("")
+        self._update_imperial_troll_style()
+
+    def _clear_status_flash(self):
+        self._status_flash_timer.stop()
+        self._status_flash_step = 0
+        self._apply_status_flash_style(False)
+
+    def _advance_status_flash(self):
+        # 2 krátké červené pulsy a návrat do normálního vzhledu
+        self._status_flash_step += 1
+        if self._status_flash_step == 1:
+            self._apply_status_flash_style(False)
+            self._status_flash_timer.start(110)
+        elif self._status_flash_step == 2:
+            self._apply_status_flash_style(True)
+            self._status_flash_timer.start(260)
+        else:
+            self._clear_status_flash()
+
+    def _flash_status_bar_warning(self):
+        if self.bg_pixmap.isNull():
+            msg = self.tr("status.aware_need_drawing")
+        elif self.pdf_bytes is None and not is_raster_ocr_available():
+            msg = self.tr("status.detect_no_ocr")
+        else:
+            msg = self.tr("status.aware_wait_ocr")
+        self.statusBar().showMessage(msg, 2800)
+        self._status_flash_timer.stop()
+        self._status_flash_step = 0
+        self._apply_status_flash_style(True)
+        self._status_flash_timer.start(220)
+
     def _refresh_aware_preview(self, scene_pos: QPointF):
-        if self.view.mode != "place_aware" or self.bg_pixmap.isNull():
+        if self.view.mode != "place_aware" or self.bg_pixmap.isNull() or not self._ocr_ready:
             self._clear_aware_preview()
             return
 
@@ -1301,9 +1547,11 @@ class MainWindow(QMainWindow):
         if mode == "place":
             self._last_place_mode = "place"
             self.settings.setValue("ui/last_place_mode", "place")
+            self._clear_status_flash()
             self._clear_aware_preview()
             self.act_mode_place.setChecked(True)
             self.view.set_mode("place")
+            self._sync_ghost()
             if self.view.last_hover_scene_pos is not None and self.view.ghost_item.isVisible():
                 self.view.ghost_item.setPos(self.view.last_hover_scene_pos)
             self.statusBar().showMessage(self.tr("status.mode_place"))
@@ -1312,17 +1560,24 @@ class MainWindow(QMainWindow):
             self.settings.setValue("ui/last_place_mode", "place_aware")
             self.act_mode_place_aware.setChecked(True)
             self.view.set_mode("place_aware")
-            self.statusBar().showMessage(self.tr("status.mode_place_aware"))
-            if not self.bg_pixmap.isNull() and not self.debug_overlay.detections() and not self._active_workers:
+            self._sync_ghost()
+            if not self.bg_pixmap.isNull() and not self._ocr_ready and not self._active_workers:
                 self.run_dimension_detection()
+            self.statusBar().showMessage(
+                self.tr("status.mode_place_aware")
+                if self._ocr_ready
+                else (self.tr("status.aware_need_drawing") if self.bg_pixmap.isNull() else self.tr("status.aware_wait_ocr"))
+            )
             if self.view.underMouse() and self.view.last_hover_scene_pos is not None:
                 self._refresh_aware_preview(self.view.last_hover_scene_pos)
         elif mode == "select":
+            self._clear_status_flash()
             self._clear_aware_preview()
             self.act_mode_select.setChecked(True)
             self.view.set_mode("select")
             self.statusBar().showMessage(self.tr("status.mode_select"))
         elif mode == "crop":
+            self._clear_status_flash()
             self._clear_aware_preview()
             self.act_mode_crop.setChecked(True)
             self.view.set_mode("crop")
@@ -1374,6 +1629,7 @@ class MainWindow(QMainWindow):
             self.cur_border_color,
             self.cur_fill_color,
             self.cur_text_color,
+            disabled_gray=self._is_aware_blocked(),
         )
 
     def _selected_markers(self) -> list[MarkerItem]:
@@ -1850,6 +2106,9 @@ class MainWindow(QMainWindow):
         return compute_iso_zone(x / bw, y / bh)
 
     def on_canvas_place_clicked(self, scene_pos: QPointF):
+        if self._is_aware_blocked():
+            self._flash_status_bar_warning()
+            return
         if self.scene.selectedItems():
             self.scene.clearSelection()
         self.ensure_layer_visible(self.active_layer_id)
@@ -1958,6 +2217,7 @@ class MainWindow(QMainWindow):
             "pdf_page_index": self.pdf_page_index,
             "pdf_rotation": self.pdf_rotation,
             "pdf_crop_norm": self.pdf_crop_norm,
+            "pdf_min_line_width_mm": self.pdf_min_line_width_mm,
             "source_filename": self.source_filename,
             "source_stem": self.source_stem,
             "source_dir": self.source_dir,
@@ -1969,12 +2229,13 @@ class MainWindow(QMainWindow):
         self.pdf_page_index = int(state["pdf_page_index"])
         self.pdf_rotation = int(state["pdf_rotation"])
         self.pdf_crop_norm = state["pdf_crop_norm"]
+        self.pdf_min_line_width_mm = float(state.get("pdf_min_line_width_mm", 0.0))
         self.source_filename = state.get("source_filename", self.source_filename)
         self.source_stem = state.get("source_stem", self.source_stem)
         self.source_dir = state.get("source_dir", self.source_dir)
         self._set_background_pixmap(state["pixmap"], fit=False)
         self._update_window_title()
-        self.run_dimension_detection()
+        self.run_dimension_detection(precomputed_rgb=state.get("_precomputed_rgb"))
 
     def replace_background(self):
         if self.bg_pixmap.isNull() and not self._all_markers():
@@ -1995,14 +2256,44 @@ class MainWindow(QMainWindow):
             self.set_editor_mode(self._mode_before_crop)
 
         try:
-            new_bg = load_raster_or_pdf_file(path, self.loc, parent=self)
+            default_min_lw = float(self.settings.value("ui/pdf_min_line_width_mm", 0.0))
+            spec = prompt_import_options(
+                path, self.loc, parent=self, default_min_line_width_mm=default_min_lw
+            )
         except Exception as exc:
             QMessageBox.critical(self, self.tr("err.open.title"), self.tr("err.open.msg", err=exc))
             return
 
-        if new_bg is None:
+        if spec is None:
             return
+        if spec.get("is_pdf"):
+            self.settings.setValue("ui/pdf_min_line_width_mm", float(spec["min_line_width_mm"]))
 
+        title = (
+            self.tr("prog.title_loading_pdf", dpi=spec["dpi"])
+            if spec["is_pdf"]
+            else self.tr("prog.title_loading_file")
+        )
+
+        def _finish_replace(loaded_img: dict):
+            qimg = loaded_img.pop("qimage")
+            rgb_bytes = loaded_img.pop("rgb_bytes", None)
+            rgb_bpl = loaded_img.pop("rgb_bpl", 0)
+            new_bg = dict(loaded_img)
+            new_bg["pixmap"] = QPixmap.fromImage(qimg)
+            if rgb_bytes is not None:
+                new_bg["_precomputed_rgb"] = (rgb_bytes, qimg.width(), qimg.height(), rgb_bpl)
+            self._finish_replace_background(path, new_bg)
+
+        self._run_with_progress(
+            title,
+            lambda cb, s=spec: load_source_image(s, progress_cb=cb),
+            _finish_replace,
+            "err.open.title",
+            "err.open.msg",
+        )
+
+    def _finish_replace_background(self, path: str, new_bg: dict):
         self._add_recent_file(path)
         old_bg = self._capture_background_state()
         new_w = float(new_bg["pixmap"].width())
@@ -2133,6 +2424,7 @@ class MainWindow(QMainWindow):
             "pdf_page_index": self.pdf_page_index,
             "pdf_rotation": new_pdf_rot,
             "pdf_crop_norm": new_crop_norm,
+            "pdf_min_line_width_mm": self.pdf_min_line_width_mm,
             "source_filename": self.source_filename,
             "source_stem": self.source_stem,
             "source_dir": self.source_dir,
@@ -2209,6 +2501,7 @@ class MainWindow(QMainWindow):
             "pdf_page_index": self.pdf_page_index,
             "pdf_rotation": self.pdf_rotation,
             "pdf_crop_norm": new_crop_norm,
+            "pdf_min_line_width_mm": self.pdf_min_line_width_mm,
             "source_filename": self.source_filename,
             "source_stem": self.source_stem,
             "source_dir": self.source_dir,
@@ -2257,72 +2550,106 @@ class MainWindow(QMainWindow):
         cur_w = self.bg_pixmap.width()
         cur_h = self.bg_pixmap.height()
         dlg = ChangeDpiDialog(
-            self.loc, cur_w, cur_h, self.bg_dpi, is_pdf=(self.pdf_bytes is not None), parent=self
+            self.loc,
+            cur_w,
+            cur_h,
+            self.bg_dpi,
+            is_pdf=(self.pdf_bytes is not None),
+            current_min_line_width_mm=self.pdf_min_line_width_mm,
+            parent=self,
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
 
         new_dpi = dlg.dpi_spin.value()
-        if new_dpi == self.bg_dpi:
+        new_min_lw = dlg.selected_min_line_width_mm() if self.pdf_bytes is not None else 0.0
+        if new_dpi == self.bg_dpi and abs(new_min_lw - self.pdf_min_line_width_mm) < 1e-6:
             return
 
         ratio = new_dpi / float(self.bg_dpi)
         scale_diameter = dlg.scale_markers_cb.isChecked()
         old_bg = self._capture_background_state()
+        pdf_bytes = self.pdf_bytes
+        page_idx = self.pdf_page_index
+        pdf_rot = self.pdf_rotation
+        pdf_crop = self.pdf_crop_norm
 
-        try:
-            if self.pdf_bytes is not None:
-                new_pixmap = render_pdf_page(
-                    self.pdf_bytes,
-                    self.pdf_page_index,
+        if pdf_bytes is not None:
+            self.settings.setValue("ui/pdf_min_line_width_mm", new_min_lw)
+
+            def _dpi_task(cb):
+                qimg = render_pdf_page_image(
+                    pdf_bytes,
+                    page_idx,
                     new_dpi,
-                    self.pdf_rotation,
-                    self.pdf_crop_norm,
+                    pdf_rot,
+                    pdf_crop,
+                    min_line_width_mm=new_min_lw,
+                    progress_cb=cb,
                 )
-            else:
-                nw = max(1, int(round(cur_w * ratio)))
-                nh = max(1, int(round(cur_h * ratio)))
-                new_pixmap = self.bg_pixmap.scaled(
+                rgb_img = qimg if qimg.format() == QImage.Format.Format_RGB888 else qimg.convertToFormat(QImage.Format.Format_RGB888)
+                return qimg, bytes(rgb_img.constBits()), rgb_img.bytesPerLine()
+        else:
+            src_qimg = self.bg_pixmap.toImage()
+            nw = max(1, int(round(cur_w * ratio)))
+            nh = max(1, int(round(cur_h * ratio)))
+
+            def _dpi_task(cb):
+                cb("prog.scaling_image", 15.0, 88.0, max(0.20, (nw * nh) / 25_000_000.0))
+                qimg = src_qimg.scaled(
                     nw, nh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
-        except Exception as exc:
-            QMessageBox.critical(self, self.tr("err.dpi.title"), self.tr("err.dpi.msg", err=exc))
-            return
+                cb("prog.finishing", 90.0, 99.0, 0.08)
+                rgb_img = qimg.convertToFormat(QImage.Format.Format_RGB888)
+                return qimg, bytes(rgb_img.constBits()), rgb_img.bytesPerLine()
 
-        new_bg = {
-            "pixmap": new_pixmap,
-            "dpi": new_dpi,
-            "pdf_bytes": self.pdf_bytes,
-            "pdf_page_index": self.pdf_page_index,
-            "pdf_rotation": self.pdf_rotation,
-            "pdf_crop_norm": self.pdf_crop_norm,
-            "source_filename": self.source_filename,
-            "source_stem": self.source_stem,
-            "source_dir": self.source_dir,
-        }
+        def _finish_dpi(res):
+            qimg, rgb_bytes, rgb_bpl = res
+            new_pixmap = QPixmap.fromImage(qimg)
+            new_bg = {
+                "pixmap": new_pixmap,
+                "dpi": new_dpi,
+                "pdf_bytes": pdf_bytes,
+                "pdf_page_index": page_idx,
+                "pdf_rotation": pdf_rot,
+                "pdf_crop_norm": pdf_crop,
+                "pdf_min_line_width_mm": new_min_lw,
+                "source_filename": self.source_filename,
+                "source_stem": self.source_stem,
+                "source_dir": self.source_dir,
+                "_precomputed_rgb": (rgb_bytes, qimg.width(), qimg.height(), rgb_bpl),
+            }
 
-        marker_changes = []
-        for m in self._all_markers():
-            old_s = m.get_state()
-            new_s = copy.deepcopy(old_s)
-            new_s["x"] = old_s["x"] * ratio
-            new_s["y"] = old_s["y"] * ratio
+            marker_changes = []
+            for m in self._all_markers():
+                old_s = m.get_state()
+                new_s = copy.deepcopy(old_s)
+                new_s["x"] = old_s["x"] * ratio
+                new_s["y"] = old_s["y"] * ratio
+                if scale_diameter:
+                    new_s["diameter"] = max(14.0, old_s["diameter"] * ratio)
+                if old_s.get("dim_rect") is not None:
+                    rx, ry, rw, rh = old_s["dim_rect"]
+                    new_s["dim_rect"] = [rx * ratio, ry * ratio, rw * ratio, rh * ratio]
+                marker_changes.append((m, old_s, new_s))
+
             if scale_diameter:
-                new_s["diameter"] = max(14.0, old_s["diameter"] * ratio)
-            if old_s.get("dim_rect") is not None:
-                rx, ry, rw, rh = old_s["dim_rect"]
-                new_s["dim_rect"] = [rx * ratio, ry * ratio, rw * ratio, rh * ratio]
-            marker_changes.append((m, old_s, new_s))
+                self.cur_diameter = max(14, int(round(self.cur_diameter * ratio)))
+                self._set_diameter_controls(self.cur_diameter)
+                self._sync_ghost()
 
-        if scale_diameter:
-            self.cur_diameter = max(14, int(round(self.cur_diameter * ratio)))
-            self._set_diameter_controls(self.cur_diameter)
-            self._sync_ghost()
+            cmd = TransformBackgroundCommand(
+                self, self.tr("cmd.change_dpi", dpi=new_dpi), old_bg, new_bg, marker_changes, []
+            )
+            self.undo_stack.push(cmd)
 
-        cmd = TransformBackgroundCommand(
-            self, self.tr("cmd.change_dpi", dpi=new_dpi), old_bg, new_bg, marker_changes, []
+        self._run_with_progress(
+            self.tr("prog.title_changing_dpi", dpi=new_dpi),
+            _dpi_task,
+            _finish_dpi,
+            "err.dpi.title",
+            "err.dpi.msg",
         )
-        self.undo_stack.push(cmd)
 
     # --- Správa vrstev a stromu značek ---
 
@@ -2640,7 +2967,12 @@ class MainWindow(QMainWindow):
         self.undo_stack.setClean()
 
         self._detect_generation += 1
+        self._ocr_ready = False
+        self._clear_status_flash()
+        self._hide_detect_progress()
+        self._set_imperial_troll_visible(False)
         self.debug_overlay.set_detections([])
+        self.raw_ocr_overlay.set_boxes([])
         self._clear_aware_preview()
         self.aware_overlay.set_selected_links([])
         self.aware_overlay.set_background_pixmap(QPixmap())
@@ -2649,11 +2981,12 @@ class MainWindow(QMainWindow):
         self.bg_item.setPixmap(QPixmap())
         self.bg_item.setVisible(False)
         self.scene.setSceneRect(QRectF(0.0, 0.0, 0.0, 0.0))
-        self.bg_dpi = 150
+        self.bg_dpi = 300
         self.pdf_bytes = None
         self.pdf_page_index = 0
         self.pdf_rotation = 0
         self.pdf_crop_norm = None
+        self.pdf_min_line_width_mm = 0.0
         self.source_filename = ""
         self.source_stem = "projekt"
         self.current_project_path = None
@@ -2778,6 +3111,7 @@ class MainWindow(QMainWindow):
         self.pdf_page_index = loaded["pdf_page_index"]
         self.pdf_rotation = 0
         self.pdf_crop_norm = None
+        self.pdf_min_line_width_mm = float(loaded.get("pdf_min_line_width_mm", 0.0))
         self.bg_dpi = loaded["dpi"]
         self.source_filename = loaded["source_filename"]
         self.source_stem = loaded["source_stem"]
@@ -2792,7 +3126,7 @@ class MainWindow(QMainWindow):
         self.update_selected_aware_links()
         self._sync_ghost()
         self._update_window_title()
-        self.run_dimension_detection()
+        self.run_dimension_detection(precomputed_rgb=loaded.get("_precomputed_rgb"))
         self.statusBar().showMessage(
             self.tr(
                 "status.loaded",
@@ -2820,14 +3154,42 @@ class MainWindow(QMainWindow):
         if not skip_confirm and not self._confirm_discard_changes():
             return
         try:
-            loaded = load_raster_or_pdf_file(path, self.loc, parent=self)
+            default_min_lw = float(self.settings.value("ui/pdf_min_line_width_mm", 0.0))
+            spec = prompt_import_options(
+                path, self.loc, parent=self, default_min_line_width_mm=default_min_lw
+            )
         except Exception as exc:
             QMessageBox.critical(self, self.tr("err.open.title"), self.tr("err.open.msg", err=exc))
             return
-        if loaded is None:
+        if spec is None:
             return
-        self._add_recent_file(path)
-        self._apply_loaded_background(loaded, Path(path).name, force_clean=force_clean)
+        if spec.get("is_pdf"):
+            self.settings.setValue("ui/pdf_min_line_width_mm", float(spec["min_line_width_mm"]))
+
+        title = (
+            self.tr("prog.title_loading_pdf", dpi=spec["dpi"])
+            if spec["is_pdf"]
+            else self.tr("prog.title_loading_file")
+        )
+
+        def _finish_open(loaded_img: dict):
+            qimg = loaded_img.pop("qimage")
+            rgb_bytes = loaded_img.pop("rgb_bytes", None)
+            rgb_bpl = loaded_img.pop("rgb_bpl", 0)
+            loaded = dict(loaded_img)
+            loaded["pixmap"] = QPixmap.fromImage(qimg)
+            if rgb_bytes is not None:
+                loaded["_precomputed_rgb"] = (rgb_bytes, qimg.width(), qimg.height(), rgb_bpl)
+            self._add_recent_file(path)
+            self._apply_loaded_background(loaded, Path(path).name, force_clean=force_clean)
+
+        self._run_with_progress(
+            title,
+            lambda cb, s=spec: load_source_image(s, progress_cb=cb),
+            _finish_open,
+            "err.open.title",
+            "err.open.msg",
+        )
 
     def paste_background_from_clipboard(self):
         clipboard = QApplication.clipboard()
@@ -2846,6 +3208,7 @@ class MainWindow(QMainWindow):
             "pdf_page_index": 0,
             "pdf_rotation": 0,
             "pdf_crop_norm": None,
+            "pdf_min_line_width_mm": 0.0,
             "source_filename": "Clipboard.png",
             "source_stem": "Clipboard",
             "source_dir": self.source_dir,
@@ -2880,6 +3243,7 @@ class MainWindow(QMainWindow):
                 "pdf_page_index": self.pdf_page_index,
                 "pdf_rotation": self.pdf_rotation,
                 "pdf_crop_norm": list(self.pdf_crop_norm) if self.pdf_crop_norm else None,
+                "pdf_min_line_width_mm": self.pdf_min_line_width_mm,
                 "layers": self.layers,
                 "active_layer_id": self.active_layer_id,
                 "bg_visible": self.bg_visible,
@@ -2917,8 +3281,9 @@ class MainWindow(QMainWindow):
         if not skip_confirm and not self._confirm_discard_changes():
             return
 
-        try:
-            pixmap, meta, pdf_bytes = load_bproj_archive(path)
+        def _finish_project(res):
+            qimg, rgb_bytes, rgb_bpl, meta, pdf_bytes = res
+            pixmap = QPixmap.fromImage(qimg)
 
             for m in self._all_markers():
                 self.scene.removeItem(m)
@@ -2928,12 +3293,13 @@ class MainWindow(QMainWindow):
             self.source_stem = meta.get("source_stem") or Path(path).stem
             self.source_filename = meta.get("source_filename") or f"{self.source_stem}.png"
             self.source_dir = str(Path(path).parent)
-            self.bg_dpi = int(meta.get("bg_dpi", 150))
+            self.bg_dpi = int(meta.get("bg_dpi", 300))
             self.pdf_bytes = pdf_bytes
             self.pdf_page_index = int(meta.get("pdf_page_index", 0))
             self.pdf_rotation = int(meta.get("pdf_rotation", 0))
             raw_crop = meta.get("pdf_crop_norm")
             self.pdf_crop_norm = tuple(raw_crop) if raw_crop else None
+            self.pdf_min_line_width_mm = float(meta.get("pdf_min_line_width_mm", 0.0))
 
             self.layers = meta.get("layers", [])
             if not self.layers:
@@ -2968,10 +3334,16 @@ class MainWindow(QMainWindow):
             self.update_selected_aware_links()
             self._sync_ghost()
             self._update_window_title()
-            self.run_dimension_detection()
+            self.run_dimension_detection(precomputed_rgb=(rgb_bytes, qimg.width(), qimg.height(), rgb_bpl))
             self.statusBar().showMessage(self.tr("status.proj_loaded", name=Path(path).name))
-        except Exception as exc:
-            QMessageBox.critical(self, self.tr("err.load.title"), self.tr("err.load.msg", err=exc))
+
+        self._run_with_progress(
+            self.tr("prog.title_loading_project"),
+            lambda cb, p=path: load_bproj_archive_image(p, progress_cb=cb),
+            _finish_project,
+            "err.load.title",
+            "err.load.msg",
+        )
 
     def copy_result_to_clipboard(self):
         if self.bg_pixmap.isNull():
@@ -2984,6 +3356,7 @@ class MainWindow(QMainWindow):
             self.view.crop_item,
             self.debug_overlay,
             self.aware_overlay,
+            extra_overlays=(self.raw_ocr_overlay,),
         )
         QApplication.clipboard().setImage(image)
         self.statusBar().showMessage(self.tr("status.clip_copied"))
@@ -3096,6 +3469,7 @@ class MainWindow(QMainWindow):
                 self.view.crop_item,
                 self.debug_overlay,
                 self.aware_overlay,
+                extra_overlays=(self.raw_ocr_overlay,),
             )
             self.statusBar().showMessage(self.tr("status.export_done", path=path))
         except Exception as exc:

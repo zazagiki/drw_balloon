@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -35,6 +36,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -56,7 +59,8 @@ import train_gdt_cnn as trainer  # noqa: E402
 
 GDT_SYMBOLS: list[tuple[str, str, str, str]] = [
     (name, sym, trainer.GDT_SHORT_CODES.get(name, name.upper()), cz_label)
-    for name, sym, cz_label in trainer.GDT_CLASSES[:-1]
+    for name, sym, cz_label in trainer.GDT_CLASSES
+    if name != "non_gdt"
 ]
 VALID_CLASS_NAMES: set[str] = {name for name, _, _ in trainer.GDT_CLASSES}
 NON_GDT_CLASS: str = "non_gdt"
@@ -411,16 +415,18 @@ def serialize_font_map(draft_map: dict[str, dict]) -> dict:
     for font_key in sorted(draft_map.keys()):
         entry = draft_map[font_key]
         raw_map: dict[str, str] = entry.get("char_to_class", {})
+        verified_chars: set[str] = set(entry.get("verified_chars", set()))
         mappings = []
         for ch, cname in sorted(raw_map.items(), key=lambda kv: ord(kv[0])):
             if cname in VALID_CLASS_NAMES and len(ch) == 1:
-                mappings.append(
-                    {
-                        "char": ch,
-                        "codepoint": format_codepoint(ch),
-                        "class": cname,
-                    }
-                )
+                m_obj: dict = {
+                    "char": ch,
+                    "codepoint": format_codepoint(ch),
+                    "class": cname,
+                }
+                if ch in verified_chars:
+                    m_obj["verified"] = True
+                mappings.append(m_obj)
         font_payload: dict = {
             "enabled": bool(entry.get("enabled", True)),
             "source_kind": str(entry.get("source_kind", "unicode")),
@@ -445,6 +451,7 @@ def parse_saved_font_map_to_draft(saved: dict | None) -> dict[str, dict]:
         if not isinstance(font_key, str) or not isinstance(entry, dict):
             continue
         char_to_class: dict[str, str] = {}
+        verified_chars: set[str] = set()
         raw_mappings = entry.get("mappings", [])
         if isinstance(raw_mappings, list):
             for item in raw_mappings:
@@ -454,11 +461,14 @@ def parse_saved_font_map_to_draft(saved: dict | None) -> dict[str, dict]:
                 cname = item.get("class")
                 if isinstance(ch, str) and len(ch) == 1 and cname in VALID_CLASS_NAMES:
                     char_to_class[ch] = cname
+                    if item.get("verified"):
+                        verified_chars.add(ch)
         draft[font_key.lower()] = {
             "enabled": bool(entry.get("enabled", True)),
             "source_kind": str(entry.get("source_kind", "unicode")),
             "font_path": str(entry.get("font_path", "")) if entry.get("font_path") else "",
             "char_to_class": char_to_class,
+            "verified_chars": verified_chars,
         }
     return draft
 
@@ -895,6 +905,13 @@ class GdtFontMapperWindow(QMainWindow):
         self.btn_run_train.clicked.connect(self._on_save_and_train)
         act_row.addWidget(self.btn_run_train)
 
+        self.btn_review_audit = QPushButton("Review Audit…")
+        self.btn_review_audit.setToolTip(
+            "Inspect and confirm suspected mislabeled font glyphs sorted by NOK frequency"
+        )
+        self.btn_review_audit.clicked.connect(self._on_open_audit_review)
+        act_row.addWidget(self.btn_review_audit)
+
         top_lay.addLayout(act_row)
         main_lay.addWidget(top_bar)
 
@@ -1157,10 +1174,14 @@ class GdtFontMapperWindow(QMainWindow):
         rec = self.fonts[self._current_index]
         entry = self.draft_map[rec.key]
         c2c: dict[str, str] = entry["char_to_class"]
+        verified_chars: set[str] = entry.setdefault("verified_chars", set())
         if isinstance(cname, str) and cname in VALID_CLASS_NAMES:
+            if c2c.get(ch) != cname:
+                verified_chars.discard(ch)
             c2c[ch] = cname
         else:
             c2c.pop(ch, None)
+            verified_chars.discard(ch)
 
         self._mark_dirty()
         self._apply_filter_visibility()
@@ -1386,6 +1407,7 @@ class GdtFontMapperWindow(QMainWindow):
     def _set_runner_busy(self, busy: bool):
         self.btn_sample_sheets.setEnabled(not busy)
         self.btn_run_train.setEnabled(not busy)
+        self.btn_review_audit.setEnabled(not busy)
         self.btn_stop_job.setEnabled(busy)
 
     def _on_save_and_sample_sheets(self):
@@ -1449,12 +1471,58 @@ class GdtFontMapperWindow(QMainWindow):
             QMessageBox.critical(self, "Trainer Missing", f"Could not find '{train_script}'.")
             return
 
-        args = ["-u", str(train_script), "--font-map", str(self.font_map_path)]
+        args = ["-u", str(train_script), "--font-map", str(self.font_map_path), "--no-review"]
         if not self.allow_download:
             args.append("--no-download-fonts")
 
         assets_dir = _SCRIPT_DIR.parent / "assets"
         self._start_process(mode="training", args=args, output_dir=assets_dir)
+
+    def _on_open_audit_review(self):
+        if self._dirty:
+            ans = QMessageBox.question(
+                self,
+                "Unsaved Font Mappings",
+                "Save current changes to gdt_font_map.json before reviewing the Font Audit?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if ans != QMessageBox.StandardButton.Save or not self._save_table():
+                return
+
+        audit_path = self._sample_output_dir / trainer.DEFAULT_AUDIT_FILE_NAME
+        try:
+            payload, audit_path = trainer.run_onnx_font_map_audit(
+                font_map_path=self.font_map_path,
+                out_audit_path=audit_path,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Font Audit Unavailable", f"Could not run font map audit:\n{exc}")
+            return
+
+        if not payload.get("items"):
+            QMessageBox.information(
+                self,
+                "Font Audit Clean",
+                "No suspected mislabeled font glyphs were found in gdt_font_map.json.",
+            )
+            return
+
+        dlg = FontAuditReviewDialog(
+            audit_payload=payload,
+            font_map_path=self.font_map_path,
+            audit_path=audit_path,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.saved_changes:
+            saved = trainer.load_font_map(self.font_map_path)
+            self.draft_map = parse_saved_font_map_to_draft(saved)
+            self._dirty = False
+            self._populate_font_dropdown()
+            if self.fonts:
+                self._load_font_at(min(self._current_index, len(self.fonts) - 1))
+            self.statusBar().showMessage("Reloaded gdt_font_map.json after Font Audit review.", 4500)
 
     def _start_process(self, mode: str, args: list[str], output_dir: Path):
         self._runner_mode = mode
@@ -1522,6 +1590,19 @@ class GdtFontMapperWindow(QMainWindow):
             self.btn_open_out.setEnabled(True)
             self.btn_open_out.setText("Open Samples Folder" if was_sample else "Open Model Folder")
             self._append_log(f"\n[Done] {done_msg}\n")
+            if not was_sample:
+                audit_path = self._sample_output_dir / trainer.DEFAULT_AUDIT_FILE_NAME
+                if audit_path.is_file():
+                    try:
+                        audit_data = json.loads(audit_path.read_text(encoding="utf-8"))
+                        n_items = len(audit_data.get("items", []))
+                        if n_items > 0:
+                            self._append_log(
+                                f"[Audit] Found {n_items} suspected glyph(s) in gdt_font_map.json — opening review dialog...\n"
+                            )
+                            QTimer.singleShot(250, self._on_open_audit_review)
+                    except Exception:
+                        pass
         else:
             if self._runner_saw_no_torch:
                 self._append_log(
@@ -1586,6 +1667,653 @@ class GdtFontMapperWindow(QMainWindow):
                     return
 
         event.accept()
+
+
+def _format_class_label(cname: str) -> str:
+    idx = trainer.GDT_CLASS_TO_INDEX.get(cname)
+    if idx is None:
+        return cname
+    name, sym, cz = trainer.GDT_CLASSES[idx]
+    short = trainer.GDT_SHORT_CODES.get(name, name.upper())
+    if sym:
+        return f"{sym}  {name} [{short}] — {cz}"
+    return f"{name} [{short}] — {cz}"
+
+
+def _render_large_glyph_pixmap(font_path: str, ch: str, box_px: int = 144) -> QPixmap:
+    """Render a crisp black-on-white preview of `ch` from `font_path`."""
+    canvas_px = 160
+    pil = Image.new("L", (canvas_px, canvas_px), 255)
+    try:
+        fnt = ImageFont.truetype(font_path, 96)
+        ImageDraw.Draw(pil).text((canvas_px * 0.5, canvas_px * 0.5), ch, fill=12, font=fnt, anchor="mm")
+    except Exception:
+        ImageDraw.Draw(pil).text((12, canvas_px // 2 - 8), "N/A", fill=120)
+    pil = pil.resize((box_px, box_px), Image.Resampling.BILINEAR)
+    arr = np.ascontiguousarray(np.asarray(pil, dtype=np.uint8))
+    qimg = QImage(arr.data, box_px, box_px, box_px, QImage.Format.Format_Grayscale8).copy()
+    return QPixmap.fromImage(qimg)
+
+
+class FontAuditReviewDialog(QDialog):
+    """
+    Interaktivní revize podezřelých glyfů z Font Map Auditu (seřazeno od nejčastějších NOK chyb).
+    Umožňuje jedním kliknutím nebo klávesou:
+      - přijmout návrh CNN (A / Enter),
+      - potvrdit původní třídu a označit jako ověřené (K -> verified=true),
+      - vybrat jinou třídu z 28 tříd (C),
+      - odebrat znak z gdt_font_map.json (Delete),
+      - přeskočit (Space).
+    """
+
+    def __init__(
+        self,
+        audit_payload: dict,
+        font_map_path: Path,
+        audit_path: Path | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Font Map Audit — Potvrzení podezřelých glyfů (OK/NOK)")
+        self.resize(980, 650)
+
+        self.audit_payload = audit_payload
+        self.font_map_path = Path(font_map_path).resolve()
+        self.audit_path = audit_path
+        self.items: list[dict] = list(audit_payload.get("items", []))
+        self.decisions: dict[int, dict] = {}
+        self._current_idx: int = 0
+        self.saved_changes: bool = False
+        self._dirty: bool = False
+
+        self._build_ui()
+        self._bind_shortcuts()
+        self._populate_list()
+        if self.items:
+            self.list_widget.setCurrentRow(0)
+            self._show_item(0)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        # Header
+        hdr = QHBoxLayout()
+        title_lbl = QLabel("Font Map Audit — Podezřelé / nejčastější NOK glyfy")
+        title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #F9FAFB;")
+        hdr.addWidget(title_lbl)
+        hdr.addStretch(1)
+        self.progress_lbl = QLabel("0 / 0")
+        self.progress_lbl.setStyleSheet(
+            "background-color: #252830; border: 1px solid #3F4452; border-radius: 5px; "
+            "padding: 3px 10px; font-weight: 600; color: #93C5FD;"
+        )
+        hdr.addWidget(self.progress_lbl)
+        root.addLayout(hdr)
+
+        # Main splitter: queue list on left, detail review card on right
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setMinimumWidth(290)
+        self.list_widget.setStyleSheet(
+            "QListWidget { background-color: #15171B; border: 1px solid #343844; border-radius: 6px; padding: 4px; }"
+            "QListWidget::item { padding: 6px 8px; border-radius: 4px; }"
+            "QListWidget::item:selected { background-color: #1D4ED8; color: #FFFFFF; }"
+        )
+        self.list_widget.currentRowChanged.connect(self._on_row_selected)
+        splitter.addWidget(self.list_widget)
+
+        # Right review panel
+        right_card = QFrame()
+        right_card.setStyleSheet(
+            "QFrame#AuditCard { background-color: #23262E; border: 1px solid #343844; border-radius: 8px; }"
+        )
+        right_card.setObjectName("AuditCard")
+        r_lay = QVBoxLayout(right_card)
+        r_lay.setContentsMargins(16, 14, 16, 14)
+        r_lay.setSpacing(12)
+
+        # Identity row: Font + char + codepoint
+        id_row = QHBoxLayout()
+        self.lbl_font_badge = QLabel("")
+        self.lbl_font_badge.setStyleSheet(
+            "background-color: #1E3A5F; color: #BFDBFE; border: 1px solid #3B82F6; "
+            "border-radius: 5px; padding: 4px 10px; font-weight: 700; font-size: 13px;"
+        )
+        id_row.addWidget(self.lbl_font_badge)
+
+        self.lbl_char_badge = QLabel("")
+        self.lbl_char_badge.setStyleSheet(
+            'background-color: #2D313B; color: #F9FAFB; border: 1px solid #4B5563; '
+            'border-radius: 5px; padding: 4px 10px; font-family: "Cascadia Code", "Consolas", monospace; '
+            "font-size: 13px; font-weight: 600;"
+        )
+        id_row.addWidget(self.lbl_char_badge)
+
+        self.lbl_status_badge = QLabel("")
+        self.lbl_status_badge.setStyleSheet("font-weight: 600; padding: 3px 8px; border-radius: 4px;")
+        id_row.addWidget(self.lbl_status_badge)
+        id_row.addStretch(1)
+        r_lay.addLayout(id_row)
+
+        self.lbl_stats = QLabel("")
+        self.lbl_stats.setStyleSheet("color: #D1D5DB; font-size: 12px;")
+        self.lbl_stats.setWordWrap(True)
+        r_lay.addWidget(self.lbl_stats)
+
+        # Preview area: large clean font render + eval NOK tiles
+        prev_row = QHBoxLayout()
+        prev_row.setSpacing(14)
+
+        left_prev_box = QVBoxLayout()
+        left_prev_box.setSpacing(4)
+        lbl_clean_hdr = QLabel("Čistý glyf přímo z fontu")
+        lbl_clean_hdr.setStyleSheet("color: #9CA3AF; font-size: 11px; font-weight: 600;")
+        lbl_clean_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left_prev_box.addWidget(lbl_clean_hdr)
+
+        self.lbl_large_preview = QLabel()
+        self.lbl_large_preview.setFixedSize(152, 152)
+        self.lbl_large_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_large_preview.setStyleSheet(
+            "background-color: #FFFFFF; border: 2px solid #4B5563; border-radius: 6px;"
+        )
+        left_prev_box.addWidget(self.lbl_large_preview)
+        prev_row.addLayout(left_prev_box)
+
+        nok_box_frame = QFrame()
+        nok_box_frame.setStyleSheet(
+            "QFrame { background-color: #181A20; border: 1px solid #343844; border-radius: 6px; }"
+        )
+        nok_vlay = QVBoxLayout(nok_box_frame)
+        nok_vlay.setContentsMargins(10, 8, 10, 8)
+        nok_vlay.setSpacing(6)
+        self.lbl_nok_hdr = QLabel("Ukázky NOK dlaždic z evaluace:")
+        self.lbl_nok_hdr.setStyleSheet("color: #FCA5A5; font-size: 11px; font-weight: 600; border: none;")
+        nok_vlay.addWidget(self.lbl_nok_hdr)
+
+        self.nok_tiles_grid = QHBoxLayout()
+        self.nok_tiles_grid.setSpacing(8)
+        nok_vlay.addLayout(self.nok_tiles_grid)
+        nok_vlay.addStretch(1)
+        prev_row.addWidget(nok_box_frame, 1)
+        r_lay.addLayout(prev_row)
+
+        # Comparison boxes: Current map vs CNN suggestion
+        cmp_row = QHBoxLayout()
+        cmp_row.setSpacing(10)
+
+        cur_frame = QFrame()
+        cur_frame.setStyleSheet(
+            "QFrame { background-color: #2B1F22; border: 1px solid #991B1B; border-radius: 6px; }"
+        )
+        cur_lay = QVBoxLayout(cur_frame)
+        cur_lay.setContentsMargins(10, 8, 10, 8)
+        cur_lay.setSpacing(2)
+        l_cur_t = QLabel("Aktuálně v gdt_font_map.json")
+        l_cur_t.setStyleSheet("color: #FCA5A5; font-size: 11px; border: none;")
+        cur_lay.addWidget(l_cur_t)
+        self.lbl_current_class = QLabel("")
+        self.lbl_current_class.setStyleSheet("color: #FFFFFF; font-size: 14px; font-weight: 700; border: none;")
+        self.lbl_current_class.setWordWrap(True)
+        cur_lay.addWidget(self.lbl_current_class)
+        cmp_row.addWidget(cur_frame, 1)
+
+        sug_frame = QFrame()
+        sug_frame.setStyleSheet(
+            "QFrame { background-color: #162B22; border: 1px solid #15803D; border-radius: 6px; }"
+        )
+        sug_lay = QVBoxLayout(sug_frame)
+        sug_lay.setContentsMargins(10, 8, 10, 8)
+        sug_lay.setSpacing(2)
+        l_sug_t = QLabel("Návrh CNN modelu")
+        l_sug_t.setStyleSheet("color: #86EFAC; font-size: 11px; border: none;")
+        sug_lay.addWidget(l_sug_t)
+        self.lbl_suggested_class = QLabel("")
+        self.lbl_suggested_class.setStyleSheet("color: #FFFFFF; font-size: 14px; font-weight: 700; border: none;")
+        self.lbl_suggested_class.setWordWrap(True)
+        sug_lay.addWidget(self.lbl_suggested_class)
+        cmp_row.addWidget(sug_frame, 1)
+        r_lay.addLayout(cmp_row)
+
+        # Primary action buttons
+        btn_row1 = QHBoxLayout()
+        btn_row1.setSpacing(8)
+
+        self.btn_accept = QPushButton("✓ Přijmout návrh CNN  [Enter / A]")
+        self.btn_accept.setStyleSheet(
+            "QPushButton { background-color: #15803D; border: 1px solid #22C55E; color: #FFFFFF; "
+            "font-weight: 700; padding: 8px 14px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #16A34A; }"
+        )
+        self.btn_accept.clicked.connect(self._on_accept_cnn)
+        btn_row1.addWidget(self.btn_accept, 2)
+
+        self.btn_keep = QPushButton("🔒 Ponechat & ověřit  [K]")
+        self.btn_keep.setStyleSheet(
+            "QPushButton { background-color: #1E3A5F; border: 1px solid #3B82F6; color: #FFFFFF; "
+            "font-weight: 600; padding: 8px 14px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #2563EB; }"
+        )
+        self.btn_keep.clicked.connect(self._on_keep_verified)
+        btn_row1.addWidget(self.btn_keep, 1)
+        r_lay.addLayout(btn_row1)
+
+        # Custom class picker row
+        custom_row = QHBoxLayout()
+        custom_row.setSpacing(8)
+        lbl_pick = QLabel("Jiná třída:")
+        lbl_pick.setStyleSheet("color: #D1D5DB; font-weight: 600;")
+        custom_row.addWidget(lbl_pick)
+
+        self.combo_custom = QComboBox()
+        for cname, _, _ in trainer.GDT_CLASSES:
+            self.combo_custom.addItem(_format_class_label(cname), cname)
+        custom_row.addWidget(self.combo_custom, 1)
+
+        self.btn_apply_custom = QPushButton("Použít zvolenou  [C]")
+        self.btn_apply_custom.clicked.connect(self._on_apply_custom)
+        custom_row.addWidget(self.btn_apply_custom)
+        r_lay.addLayout(custom_row)
+
+        # Secondary actions: Remove / Skip / Prev / Next
+        btn_row2 = QHBoxLayout()
+        btn_row2.setSpacing(8)
+
+        self.btn_remove = QPushButton("✕ Odebrat znak z mapy  [Del]")
+        self.btn_remove.setStyleSheet(
+            "QPushButton { background-color: #7F1D1D; border: 1px solid #EF4444; color: #FFFFFF; "
+            "font-weight: 600; padding: 6px 12px; border-radius: 5px; }"
+            "QPushButton:hover { background-color: #B91C1C; }"
+        )
+        self.btn_remove.clicked.connect(self._on_remove_mapping)
+        btn_row2.addWidget(self.btn_remove)
+
+        self.btn_skip = QPushButton("Přeskočit  [Space]")
+        self.btn_skip.clicked.connect(self._on_skip)
+        btn_row2.addWidget(self.btn_skip)
+
+        btn_row2.addStretch(1)
+
+        self.btn_prev = QPushButton("◂ Předchozí")
+        self.btn_prev.clicked.connect(lambda: self._step(-1))
+        btn_row2.addWidget(self.btn_prev)
+
+        self.btn_next = QPushButton("Další ▸")
+        self.btn_next.clicked.connect(lambda: self._step(1))
+        btn_row2.addWidget(self.btn_next)
+        r_lay.addLayout(btn_row2)
+
+        r_lay.addStretch(1)
+        splitter.addWidget(right_card)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        root.addWidget(splitter, 1)
+
+        # Bottom footer
+        footer = QHBoxLayout()
+        hint = QLabel("Zkratky: Enter/A = přijmout CNN · K = ponechat & ověřit · C = jiná třída · Del = odebrat · Space = přeskočit")
+        hint.setStyleSheet("color: #9CA3AF; font-size: 11px;")
+        footer.addWidget(hint, 1)
+
+        self.btn_save = QPushButton("Uložit do gdt_font_map.json")
+        self.btn_save.setObjectName("PrimaryTrainBtn")
+        self.btn_save.setEnabled(False)
+        self.btn_save.clicked.connect(self._on_save_and_close)
+        footer.addWidget(self.btn_save)
+
+        btn_close = QPushButton("Zavřít")
+        btn_close.clicked.connect(self.close)
+        footer.addWidget(btn_close)
+        root.addLayout(footer)
+
+    def _bind_shortcuts(self):
+        QShortcut(QKeySequence("A"), self, activated=self._on_accept_cnn)
+        QShortcut(QKeySequence("Return"), self, activated=self._on_accept_cnn)
+        QShortcut(QKeySequence("Enter"), self, activated=self._on_accept_cnn)
+        QShortcut(QKeySequence("K"), self, activated=self._on_keep_verified)
+        QShortcut(QKeySequence("C"), self, activated=self._on_apply_custom)
+        QShortcut(QKeySequence("Delete"), self, activated=self._on_remove_mapping)
+        QShortcut(QKeySequence("Space"), self, activated=self._on_skip)
+
+    def _populate_list(self):
+        self.list_widget.clear()
+        for idx, it in enumerate(self.items):
+            item = QListWidgetItem(self._format_list_row(idx, it))
+            self.list_widget.addItem(item)
+        self._update_progress_header()
+
+    def _format_list_row(self, idx: int, it: dict) -> str:
+        dec = self.decisions.get(idx)
+        if dec is None:
+            icon = "●"
+        elif dec["action"] == "relabel":
+            icon = "✓"
+        elif dec["action"] == "keep_verified":
+            icon = "🔒"
+        elif dec["action"] == "remove":
+            icon = "✕"
+        else:
+            icon = "–"
+        ch = it["char"]
+        ch_disp = repr(ch) if ch.isascii() else f"'{ch}'"
+        nok_n = int(it.get("nok_total", 0))
+        freq = f"{nok_n}× NOK" if nok_n > 0 else f"clean {it.get('clean_conf', 0.0)*100:.0f}%"
+        mc = trainer.GDT_SHORT_CODES.get(it["map_class"], it["map_class"])
+        sc = trainer.GDT_SHORT_CODES.get(it["suggested_class"], it["suggested_class"])
+        return f"{icon} {it['font_key']}  {ch_disp}  ({freq})  {mc}->{sc}"
+
+    def _refresh_list_row(self, idx: int):
+        if 0 <= idx < self.list_widget.count():
+            self.list_widget.item(idx).setText(self._format_list_row(idx, self.items[idx]))
+
+    def _update_progress_header(self):
+        total = len(self.items)
+        decided = sum(1 for d in self.decisions.values() if d["action"] != "skip")
+        self.progress_lbl.setText(
+            f"Položka {self._current_idx + 1 if total else 0} / {total}  |  Rozhodnuto: {decided}"
+        )
+        self.btn_save.setEnabled(decided > 0)
+        self.btn_save.setText(
+            f"Uložit změny ({decided}) do {self.font_map_path.name}" if decided > 0 else f"Uložit do {self.font_map_path.name}"
+        )
+
+    def _on_row_selected(self, row: int):
+        if 0 <= row < len(self.items):
+            self._current_idx = row
+            self._show_item(row)
+
+    def _show_item(self, idx: int):
+        it = self.items[idx]
+        ch = it["char"]
+        ch_disp = repr(ch) if ch.isascii() else f"'{ch}'"
+        self.lbl_font_badge.setText(f"{it['font_key']}  [{it.get('source_kind', 'font').upper()}]")
+        self.lbl_font_badge.setToolTip(it.get("font_path", ""))
+        self.lbl_char_badge.setText(f"znak: {ch_disp}   {it.get('codepoint', '')}")
+
+        dec = self.decisions.get(idx)
+        if dec is None:
+            self.lbl_status_badge.setText("Čeká na potvrzení")
+            self.lbl_status_badge.setStyleSheet(
+                "background-color: #78350F; color: #FDE68A; padding: 3px 8px; border-radius: 4px; font-weight: 600;"
+            )
+        elif dec["action"] == "relabel":
+            self.lbl_status_badge.setText(f"✓ Změna -> {dec['new_class']}")
+            self.lbl_status_badge.setStyleSheet(
+                "background-color: #14532D; color: #86EFAC; padding: 3px 8px; border-radius: 4px; font-weight: 600;"
+            )
+        elif dec["action"] == "keep_verified":
+            self.lbl_status_badge.setText("🔒 Ponecháno & ověřeno")
+            self.lbl_status_badge.setStyleSheet(
+                "background-color: #1E3A5F; color: #93C5FD; padding: 3px 8px; border-radius: 4px; font-weight: 600;"
+            )
+        elif dec["action"] == "remove":
+            self.lbl_status_badge.setText("✕ Odebráno z mapy")
+            self.lbl_status_badge.setStyleSheet(
+                "background-color: #7F1D1D; color: #FCA5A5; padding: 3px 8px; border-radius: 4px; font-weight: 600;"
+            )
+        else:
+            self.lbl_status_badge.setText("– Přeskočeno")
+            self.lbl_status_badge.setStyleSheet(
+                "background-color: #374151; color: #D1D5DB; padding: 3px 8px; border-radius: 4px; font-weight: 600;"
+            )
+
+        lv = it.get("nok_by_level", {})
+        nok_total = int(it.get("nok_total", 0))
+        clean_pred = it.get("clean_pred_class", it["suggested_class"])
+        clean_conf = float(it.get("clean_conf", 0.0)) * 100.0
+        self.lbl_stats.setText(
+            f"Eval NOK: {nok_total}× "
+            f"(clean: {lv.get('clean', 0)} · medium: {lv.get('medium', 0)} · "
+            f"hard: {lv.get('hard', 0)} · extreme: {lv.get('extreme_combo', 0)})   |   "
+            f"Čistý glyf CNN: {clean_pred} ({clean_conf:.1f} %)"
+        )
+
+        # Render large clean glyph from the exact font file
+        pm = _render_large_glyph_pixmap(it.get("font_path", ""), ch, box_px=144)
+        self.lbl_large_preview.setPixmap(pm)
+
+        # Populate eval NOK sample thumbnails
+        while self.nok_tiles_grid.count():
+            child = self.nok_tiles_grid.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+        samples = it.get("sample_tiles_b64", [])
+        if samples:
+            self.lbl_nok_hdr.setText(f"Ukázky NOK dlaždic z evaluace ({len(samples)}):")
+            for s in samples[:6]:
+                cell = QWidget()
+                c_lay = QVBoxLayout(cell)
+                c_lay.setContentsMargins(0, 0, 0, 0)
+                c_lay.setSpacing(2)
+                tile_lbl = QLabel()
+                tile_lbl.setFixedSize(64, 64)
+                tile_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                tile_lbl.setStyleSheet("background-color: #FFFFFF; border: 1px solid #DC2626; border-radius: 3px;")
+                try:
+                    raw_png = base64.b64decode(s["png_b64"])
+                    qpm = QPixmap()
+                    qpm.loadFromData(raw_png, "PNG")
+                    tile_lbl.setPixmap(
+                        qpm.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+                    )
+                except Exception:
+                    pass
+                c_lay.addWidget(tile_lbl)
+                p_short = trainer.GDT_SHORT_CODES.get(s.get("pred", ""), s.get("pred", ""))
+                cap = QLabel(f"{s.get('level', '')[:3]}:{p_short} {int(round(s.get('conf', 0)*100))}%")
+                cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                cap.setStyleSheet("color: #FCA5A5; font-size: 9px; border: none;")
+                c_lay.addWidget(cap)
+                self.nok_tiles_grid.addWidget(cell)
+            self.nok_tiles_grid.addStretch(1)
+        else:
+            self.lbl_nok_hdr.setText("Ukázky NOK dlaždic z evaluace:")
+            empty_lbl = QLabel(
+                "Nalezeno čistým auditem gdt_font_map.json proti aktuálnímu ONNX modelu.\n"
+                "(Po plném trénování se zde zobrazí i konkrétní degradované NOK dlaždice.)"
+            )
+            empty_lbl.setStyleSheet("color: #9CA3AF; font-size: 11px; border: none;")
+            empty_lbl.setWordWrap(True)
+            self.nok_tiles_grid.addWidget(empty_lbl)
+
+        self.lbl_current_class.setText(_format_class_label(it["map_class"]))
+        self.lbl_suggested_class.setText(_format_class_label(it["suggested_class"]))
+
+        sug_short = trainer.GDT_SHORT_CODES.get(it["suggested_class"], it["suggested_class"])
+        self.btn_accept.setText(f"✓ Přijmout návrh CNN: {it['suggested_class']} [{sug_short}]  [Enter / A]")
+        self.btn_keep.setText(f"🔒 Ponechat '{it['map_class']}' & ověřit  [K]")
+
+        # Pre-select suggested class in custom dropdown
+        cb_idx = self.combo_custom.findData(it["suggested_class"])
+        if cb_idx >= 0:
+            self.combo_custom.setCurrentIndex(cb_idx)
+
+        self.btn_prev.setEnabled(idx > 0)
+        self.btn_next.setEnabled(idx < len(self.items) - 1)
+        self._update_progress_header()
+
+    def _record_decision(self, decision: dict):
+        if not self.items:
+            return
+        self.decisions[self._current_idx] = decision
+        if decision["action"] != "skip":
+            self._dirty = True
+        self._refresh_list_row(self._current_idx)
+        self._show_item(self._current_idx)
+        self._advance_to_next_pending()
+
+    def _advance_to_next_pending(self):
+        n = len(self.items)
+        if n == 0:
+            return
+        for offset in range(1, n + 1):
+            cand = (self._current_idx + offset) % n
+            if cand not in self.decisions:
+                self.list_widget.setCurrentRow(cand)
+                return
+        # Všechno rozhodnuto — posun o +1 pokud nejsme na konci
+        if self._current_idx < n - 1:
+            self.list_widget.setCurrentRow(self._current_idx + 1)
+
+    def _step(self, delta: int):
+        nxt = max(0, min(len(self.items) - 1, self._current_idx + delta))
+        if nxt != self._current_idx:
+            self.list_widget.setCurrentRow(nxt)
+
+    def _on_accept_cnn(self):
+        if not self.items:
+            return
+        sug = self.items[self._current_idx]["suggested_class"]
+        self._record_decision({"action": "relabel", "new_class": sug})
+
+    def _on_keep_verified(self):
+        if not self.items:
+            return
+        self._record_decision({"action": "keep_verified"})
+
+    def _on_apply_custom(self):
+        if not self.items:
+            return
+        chosen = self.combo_custom.currentData()
+        if isinstance(chosen, str) and chosen in VALID_CLASS_NAMES:
+            cur = self.items[self._current_idx]["map_class"]
+            if chosen == cur:
+                self._record_decision({"action": "keep_verified"})
+            else:
+                self._record_decision({"action": "relabel", "new_class": chosen})
+
+    def _on_remove_mapping(self):
+        if not self.items:
+            return
+        self._record_decision({"action": "remove"})
+
+    def _on_skip(self):
+        if not self.items:
+            return
+        self._record_decision({"action": "skip"})
+
+    def _apply_and_save_changes(self) -> bool:
+        try:
+            raw = json.loads(self.font_map_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            QMessageBox.critical(self, "Chyba čtení mapy", f"Nelze načíst '{self.font_map_path}':\n{exc}")
+            return False
+
+        fonts_dict = raw.get("fonts", {})
+        key_lookup = {k.lower(): k for k in fonts_dict.keys()}
+
+        changed_cnt = 0
+        resolved_keys: set[tuple[str, str]] = set()
+        for idx, dec in self.decisions.items():
+            act = dec["action"]
+            if act == "skip":
+                continue
+            it = self.items[idx]
+            fk_actual = key_lookup.get(it["font_key"].lower())
+            if fk_actual is None:
+                continue
+            fobj = fonts_dict[fk_actual]
+            mappings = fobj.get("mappings", [])
+            ch = it["char"]
+
+            if act == "remove":
+                new_m = [m for m in mappings if m.get("char") != ch]
+                if len(new_m) != len(mappings):
+                    fobj["mappings"] = new_m
+                    changed_cnt += 1
+                    resolved_keys.add((it["font_key"].lower(), ch))
+            elif act == "relabel":
+                new_cls = dec["new_class"]
+                for m in mappings:
+                    if m.get("char") == ch:
+                        m["class"] = new_cls
+                        m["verified"] = True
+                        changed_cnt += 1
+                        resolved_keys.add((it["font_key"].lower(), ch))
+                        break
+            elif act == "keep_verified":
+                for m in mappings:
+                    if m.get("char") == ch:
+                        m["verified"] = True
+                        changed_cnt += 1
+                        resolved_keys.add((it["font_key"].lower(), ch))
+                        break
+
+        try:
+            self.font_map_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception as exc:
+            QMessageBox.critical(self, "Chyba ukládání", f"Nelze uložit '{self.font_map_path}':\n{exc}")
+            return False
+
+        # Aktualizujeme i font_audit.json, aby vyřešené položky zmizely
+        if self.audit_path is not None and self.audit_path.is_file():
+            try:
+                remaining = [
+                    it for it in self.items if (it["font_key"].lower(), it["char"]) not in resolved_keys
+                ]
+                updated_audit = dict(self.audit_payload)
+                updated_audit["items"] = remaining
+                self.audit_path.write_text(
+                    json.dumps(updated_audit, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+            except Exception:
+                pass
+
+        self.saved_changes = changed_cnt > 0
+        self._dirty = False
+        QMessageBox.information(
+            self,
+            "Uloženo",
+            f"Uloženo {changed_cnt} úprav do '{self.font_map_path.name}'.\n"
+            "Pro projevení změn v modelu spusť znovu trénování:\n"
+            "python tools/train_gdt_cnn.py --no-download-fonts --rounds 3 --seed 42",
+        )
+        return True
+
+    def _on_save_and_close(self):
+        if self._apply_and_save_changes():
+            self.accept()
+
+    def closeEvent(self, event):
+        if self._dirty:
+            ans = QMessageBox.question(
+                self,
+                "Neuložené změny",
+                f"Uložit potvrzené úpravy do '{self.font_map_path.name}' před zavřením?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if ans == QMessageBox.StandardButton.Cancel:
+                event.ignore()
+                return
+            if ans == QMessageBox.StandardButton.Save:
+                if not self._apply_and_save_changes():
+                    event.ignore()
+                    return
+        event.accept()
+
+
+def launch_font_audit_review(audit_path: Path, font_map_path: Path) -> bool:
+    """Spustí samostatné okno revize Font Map Auditu (volatelné z train_gdt_cnn.py)."""
+    if not audit_path.is_file():
+        return False
+    payload = json.loads(audit_path.read_text(encoding="utf-8"))
+    if not payload.get("items"):
+        return False
+    app = QApplication.instance()
+    created_app = app is None
+    if created_app:
+        app = QApplication(sys.argv)
+        _apply_dark_fusion_palette(app)
+    dlg = FontAuditReviewDialog(audit_payload=payload, font_map_path=font_map_path, audit_path=audit_path)
+    dlg.exec()
+    return dlg.saved_changes
 
 
 def _apply_dark_fusion_palette(app: QApplication):
