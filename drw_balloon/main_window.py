@@ -3235,7 +3235,6 @@ class MainWindow(QMainWindow):
         try:
             markers_data = [m.get_state() for m in reversed(self._all_markers())]
             meta = {
-                "version": 4,
                 "source_filename": self.source_filename,
                 "source_stem": self.source_stem,
                 "bg_dpi": self.bg_dpi,
