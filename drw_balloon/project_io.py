@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 import ctypes
 import io
@@ -112,8 +112,8 @@ def render_pdf_page_image(
             _apply_min_stroke_width(page, min_line_width_mm)
 
         _emit_progress(progress_cb, "prog.rendering_pdf", 18.0, 82.0, est_render_s)
-        total_cw = (page.get_rotation() + rotation) % 360
-        bitmap = page.render(scale=dpi / 72.0, rotation=total_cw)
+        # PDFium already applies /Rotate. Only pass the user's additional turn.
+        bitmap = page.render(scale=dpi / 72.0, rotation=rotation % 360)
 
         _emit_progress(progress_cb, "prog.preparing_image", 84.0, 95.0, max(0.12, est_mpix * 0.012))
         pil_img = bitmap.to_pil().convert("RGB")
@@ -310,7 +310,28 @@ def save_bproj_archive(path: str, bg_pixmap: QPixmap, pdf_bytes: bytes | None, m
         zf.writestr("background.png", png_bytes)
         if pdf_bytes is not None:
             zf.writestr("source.pdf", pdf_bytes)
-        zf.writestr("annotations.json", json.dumps(meta, ensure_ascii=False, indent=2))
+        # v5 stores only the additional turn, including when re-saving a v4 drawing.
+        annotations = {**meta, "version": 5}
+        zf.writestr("annotations.json", json.dumps(annotations, ensure_ascii=False, indent=2))
+
+
+def _restore_pdf_rotation(meta: dict, pdf_bytes: bytes) -> None:
+    # v1.0 and the PDFium releases both wrote v4. Only the latter applied
+    # /Rotate twice. Preserve the orientation of their saved PNG and markers
+    # when re-rendering at a different DPI, without rotating the markers.
+    if meta.get("version") != 4:
+        return
+    if "pdf_min_line_width_mm" not in meta and not any(
+        "dim_kind" in marker for marker in meta.get("markers", [])
+    ):
+        return
+    try:
+        with closing(pdfium.PdfDocument(pdf_bytes)) as doc:
+            embedded = doc[int(meta.get("pdf_page_index", 0))].get_rotation()
+    except (pdfium.PdfiumError, IndexError):
+        # A saved PNG can still be used if the original PDF cannot be opened.
+        return
+    meta["pdf_rotation"] = (int(meta.get("pdf_rotation", 0)) + embedded) % 360
 
 
 def load_bproj_archive_image(
@@ -323,6 +344,9 @@ def load_bproj_archive_image(
         png_bytes = zf.read("background.png") if "background.png" in names else b""
         meta = json.loads(zf.read("annotations.json").decode("utf-8"))
         pdf_bytes = zf.read("source.pdf") if "source.pdf" in names else None
+
+    if pdf_bytes is not None:
+        _restore_pdf_rotation(meta, pdf_bytes)
 
     _emit_progress(progress_cb, "prog.preparing_image", 35.0, 82.0, max(0.25, len(png_bytes) / 4_000_000.0))
     qimg = QImage.fromData(QByteArray(png_bytes)) if png_bytes else QImage()
